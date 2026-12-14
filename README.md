@@ -70,13 +70,8 @@ Download `Termi-<version>.dmg` from the
 [releases page](https://github.com/dongri/termi/releases), open it and drag
 Termi to Applications. The build is universal (Apple Silicon and Intel).
 
-Releases are not notarized yet, so macOS blocks the first launch. Open
-**System Settings → Privacy & Security** and choose **Open Anyway**, or clear
-the quarantine flag yourself:
-
-```sh
-xattr -d com.apple.quarantine /Applications/Termi.app
-```
+Releases are signed with a Developer ID certificate and notarized by Apple, so
+Termi opens like any other app.
 
 ### From source
 
@@ -94,6 +89,10 @@ To build the app bundle and the disk image on macOS:
 ./scripts/bundle.sh    # target/Termi.app
 ./scripts/dmg.sh       # target/Termi-<version>.dmg
 ```
+
+The bundle gets an ad-hoc signature, which is fine for the Mac it was built
+on. To sign it for distribution, set `CODESIGN_IDENTITY` to your
+`Developer ID Application: ...` certificate before running `bundle.sh`.
 
 ## Key bindings
 
@@ -201,7 +200,7 @@ built or tested yet.
 **Distribution**
 
 - [x] macOS `.dmg` built by GitHub Actions
-- [ ] Signed and notarized macOS builds
+- [x] Signed and notarized macOS builds
 - [ ] Linux packages (tarball, then `.deb` / AppImage)
 - [ ] Windows packages (`.zip`, then `.msi`)
 
