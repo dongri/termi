@@ -236,8 +236,8 @@ cargo test
 ```
 
 CI runs the last three on every push and pull request. Pushing a tag such as
-`v0.1.0` (matching the version in `Cargo.toml`) builds the `.dmg` and attaches
-it to a draft release.
+`v0.1.0` (matching the version in `Cargo.toml`) builds the `.dmg` and publishes
+a release with it.
 
 Termi is built on [`winit`](https://github.com/rust-windowing/winit),
 [`wgpu`](https://github.com/gfx-rs/wgpu),
