@@ -59,8 +59,8 @@ const DIVIDER_GRAB: f32 = 4.0;
 /// How far the pointer moves along a pressed tab before it drags the tab
 /// instead of clicking it (logical pixels).
 const TAB_DRAG_THRESHOLD: f32 = 4.0;
-/// Time the cursor stays on, and off, while blinking.
-const BLINK_INTERVAL: Duration = Duration::from_millis(530);
+/// Time the cursor stays on, and off, while blinking: one blink a second.
+const BLINK_INTERVAL: Duration = Duration::from_millis(500);
 /// Length of the visual bell flash.
 const BELL_DURATION: Duration = Duration::from_millis(120);
 /// Time each dot of a tab's loader stays lit.
@@ -899,7 +899,7 @@ impl Window {
             if now >= deadline {
                 self.blink_on = !self.blink_on;
                 self.winit.request_redraw();
-                deadline = now + BLINK_INTERVAL;
+                deadline = next_blink(deadline, now);
                 self.blink_deadline = Some(deadline);
             }
             next = Some(next.map_or(deadline, |next| next.min(deadline)));
@@ -2103,4 +2103,41 @@ fn open_url(url: String) {
 fn selection_point<T>(term: &term::Term<T>, cell: GridPosition) -> Point {
     let display_offset = term.grid().display_offset();
     term::viewport_to_point(display_offset, Point::new(cell.line, Column(cell.column)))
+}
+
+/// When the blink phase flips next, after the flip due at `deadline` was made
+/// at `now`. Counted from when it was due, not from when it was made, so a late
+/// wake-up does not slow the beat; a wake-up a whole phase late (after the Mac
+/// slept) starts the beat over.
+fn next_blink(deadline: Instant, now: Instant) -> Instant {
+    let next = deadline + BLINK_INTERVAL;
+    if next <= now {
+        now + BLINK_INTERVAL
+    } else {
+        next
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cursor_blinks_once_a_second_however_late_the_timer_wakes() {
+        let start = Instant::now();
+        let mut deadline = start + BLINK_INTERVAL;
+        // Each flip is made 7 ms after it was due.
+        for _ in 0..119 {
+            deadline = next_blink(deadline, deadline + Duration::from_millis(7));
+        }
+        // 120 flips, on and off 60 times, take a minute.
+        assert_eq!(deadline - start, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_flip_a_whole_phase_late_starts_the_beat_over() {
+        let start = Instant::now();
+        let now = start + Duration::from_secs(5);
+        assert_eq!(next_blink(start, now), now + BLINK_INTERVAL);
+    }
 }

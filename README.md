@@ -165,7 +165,7 @@ Notes:
   part (about 140 ms).
 - Each presented frame keeps about 90 MB of GPU-side memory alive for a few
   seconds on macOS. A focused window with a blinking cursor presents a frame
-  every 530 ms, so it stays at the higher number. Resident set size is about
+  every 500 ms, so it stays at the higher number. Resident set size is about
   110 MB in both states.
 - Throughput (`vtebench`) and a comparison with other terminals have not been
   measured yet.
