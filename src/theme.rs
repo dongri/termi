@@ -40,20 +40,20 @@ const fn rgb(hex: u32) -> Rgb {
 }
 
 pub const TERMI_DARK: Theme = Theme {
-    background: rgb(0x282C34),
+    background: rgb(0x1E2127),
     foreground: rgb(0xD6D6D6),
     accent: rgb(0x5DCAA5),
     selection: rgb(0x3A5A4E),
-    divider: rgb(0x3B3F47),
+    divider: rgb(0x31343A),
     muted: rgb(0x878787),
-    tab_active: rgb(0x363A42),
+    tab_active: rgb(0x2C2F35),
     tab_active_text: rgb(0xEFEFEF),
-    overlay_selected: rgb(0x40444C),
+    overlay_selected: rgb(0x36393F),
     search_match: rgb(0x5A4A1A),
     search_current: rgb(0xE8B95A),
-    search_current_text: rgb(0x282C34),
+    search_current_text: rgb(0x1E2127),
     ansi: [
-        rgb(0x363A42),
+        rgb(0x2C2F35),
         rgb(0xE5736B),
         rgb(0x97C459),
         rgb(0xE8B95A),
