@@ -9,7 +9,7 @@ use super::text::Style;
 use super::{Renderer, quad};
 use crate::input::ime::Preedit;
 use crate::pane::Rect;
-use crate::tab::{TAB_PADDING, TabBar, TabHit};
+use crate::tab::{KEYS_GAP, TAB_PADDING, TabBar, TabHit};
 use crate::theme::Theme;
 use crate::ui::palette::PaletteLayout;
 use crate::ui::search::SearchBar;
@@ -221,7 +221,15 @@ impl Renderer {
                 let x = close.x + ((close.width - metrics.width) / 2.0).round();
                 self.text("×", x, baseline(&close), color, style)?;
             } else if let Some((keys, x)) = &slot.shortcut {
-                self.text(keys, *x, baseline(&slot.rect), theme.muted, style)?;
+                // Key by key, a little apart, as the layout measured them.
+                let gap = (KEYS_GAP * self.scale).round();
+                let mut x = *x;
+                for key in keys.chars().filter(|key| key.width().unwrap_or(0) > 0) {
+                    let mut buffer = [0; 4];
+                    let key_text = key.encode_utf8(&mut buffer);
+                    self.text(key_text, x, baseline(&slot.rect), theme.muted, style)?;
+                    x += key_text.width() as f32 * metrics.width + gap;
+                }
             }
         }
 

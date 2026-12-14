@@ -37,6 +37,23 @@ const CORNER_CELLS: f32 = 2.0;
 /// Fewest cells of title a tab keeps its corner for; narrower tabs give the
 /// whole width to the title.
 const CORNER_MIN_TITLE_CELLS: f32 = 4.0;
+/// Space between the keys of a tab's shortcut, as between `⌘` and `1`: the
+/// symbol fills its cell and would touch the key otherwise.
+pub const KEYS_GAP: f32 = 3.0;
+
+/// Width of a shortcut drawn with `gap` between its keys.
+pub fn keys_width(keys: &str, cell: f32, gap: f32) -> f32 {
+    let mut count: usize = 0;
+    let mut cells = 0;
+    for key in keys.chars() {
+        let width = key.width().unwrap_or(0);
+        if width > 0 {
+            count += 1;
+            cells += width;
+        }
+    }
+    cells as f32 * cell + count.saturating_sub(1) as f32 * gap
+}
 
 pub struct Tab {
     pub panes: HashMap<PaneId, Pane>,
@@ -409,7 +426,7 @@ impl TabBar {
             };
             // The right corner holds the shortcut, unless the tab is too narrow
             // to show a title next to it.
-            let keys_width = keys.map_or(0.0, |keys| keys.width() as f32 * cell);
+            let keys_width = keys.map_or(0.0, |keys| keys_width(keys, cell, px(KEYS_GAP)));
             let corner = keys_width.max(CORNER_CELLS * cell);
             let roomy = width - 2.0 * padding - corner - dot_gap - extra(marked)
                 >= CORNER_MIN_TITLE_CELLS * cell;
@@ -730,8 +747,8 @@ mod tests {
         let bar = TabBar::layout([item("api", false, Some("⌘1"))], &METRICS);
         let slot = &bar.tabs[0];
         // Right-aligned inside the padding; the close button covers it.
-        assert_eq!(slot.shortcut, Some(("⌘1".to_owned(), 852.0 - 12.0 - 16.0)));
-        assert_eq!(slot.close, Rect::new(852.0 - 12.0 - 16.0, 4.0, 16.0, 28.0));
+        assert_eq!(slot.shortcut, Some(("⌘1".to_owned(), 852.0 - 12.0 - 19.0)));
+        assert_eq!(slot.close, Rect::new(852.0 - 12.0 - 19.0, 4.0, 19.0, 28.0));
         assert_eq!(slot.text_x, 199.0 + (767.0 - 253.0) / 2.0);
 
         let long = "x".repeat(200);
@@ -742,6 +759,14 @@ mod tests {
         // Title, then the marker, then a gap before the corner.
         assert!(slot.dot.unwrap().right() <= slot.close.x - 6.0);
         assert!(slot.close.x - 6.0 - slot.dot.unwrap().right() < 8.0);
+    }
+
+    #[test]
+    fn the_keys_of_a_shortcut_are_set_a_little_apart() {
+        assert_eq!(keys_width("⌘1", 8.0, 3.0), 19.0);
+        assert_eq!(keys_width("⇧⌘1", 8.0, 3.0), 30.0);
+        assert_eq!(keys_width("1", 8.0, 3.0), 8.0);
+        assert_eq!(keys_width("", 8.0, 3.0), 0.0);
     }
 
     #[test]
@@ -782,7 +807,7 @@ mod tests {
         );
         assert_eq!(dots[1].x, dots[0].x + 9.0);
         assert_eq!(dots[2].x, dots[0].x + 18.0);
-        assert_eq!(slot.shortcut, Some(("⌘1".to_owned(), 852.0 - 12.0 - 16.0)));
+        assert_eq!(slot.shortcut, Some(("⌘1".to_owned(), 852.0 - 12.0 - 19.0)));
         assert_eq!(
             bar.tabs[0].shifted(10.0).loader.unwrap()[2].x,
             dots[2].x + 10.0
