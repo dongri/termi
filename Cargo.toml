@@ -1,0 +1,43 @@
+[package]
+name = "termi"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "A fast, minimal, GPU-rendered terminal emulator"
+repository = "https://github.com/dongri/termi"
+
+# The executable's name is what macOS shows in the Dock and the menu bar.
+[[bin]]
+name = "Termi"
+path = "src/main.rs"
+
+[dependencies]
+alacritty_terminal = "0.26.0"
+anyhow = "1.0.105"
+arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
+bytemuck = { version = "1.25.2", features = ["derive"] }
+cosmic-text = "0.19.0"
+env_logger = "0.11.13"
+log = "0.4.35"
+notify = { version = "9.0.0", default-features = false, features = ["macos_fsevent"] }
+open = "5.4.5"
+pollster = "1.0.3"
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
+unicode-width = "0.2.3"
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "metal", "vulkan", "dx12", "gles", "wgsl"] }
+winit = "0.30.13"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+opt-level = 3
+
+[target."cfg(unix)".dependencies]
+libc = "0.2.191"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSMenu", "NSMenuItem", "NSApplication", "NSResponder", "NSEvent", "NSImage"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSObject", "NSThread", "NSProcessInfo", "NSData"] }

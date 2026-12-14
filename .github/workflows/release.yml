@@ -1,0 +1,57 @@
+name: Release
+
+# Builds Termi.app for Apple Silicon and Intel and packs it into a .dmg.
+# Pushing a tag such as v0.1.0 also attaches the .dmg to a draft GitHub
+# release; publish the draft once you have checked it. A manual run only
+# uploads the .dmg as a workflow artifact.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  dmg:
+    name: Termi.dmg (macOS, universal)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Check that the tag matches Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+      - name: Build Termi.app
+        run: ./scripts/bundle.sh universal
+      - name: Build the disk image
+        run: |
+          ./scripts/dmg.sh
+          cd target
+          shasum -a 256 Termi-*.dmg | tee SHA256SUMS.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Termi-dmg
+          path: |
+            target/Termi-*.dmg
+            target/SHA256SUMS.txt
+          if-no-files-found: error
+      - name: Attach to a draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" target/Termi-*.dmg target/SHA256SUMS.txt \
+            --draft --generate-notes --title "Termi ${GITHUB_REF_NAME#v}"

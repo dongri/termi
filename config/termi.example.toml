@@ -1,0 +1,44 @@
+# Termi settings
+# Location: macOS / Linux  ~/.config/termi/config.toml
+#           Windows        %APPDATA%\termi\config.toml
+# Every setting is optional; a missing one takes its default.
+# Changes are applied as soon as the file is saved.
+
+# Font (empty means the OS default)
+font = ""
+font_size = 14
+line_height = 1.2
+
+# Theme: "auto" (follows the OS light/dark setting) / "termi-dark" / "termi-light"
+theme = "auto"
+
+# Background opacity (0.0 to 1.0)
+opacity = 1.0
+# Blur what shows through a translucent window (macOS and KDE Wayland)
+blur = true
+
+# Space between the pane edge and the text (px)
+padding = 12
+
+# Cursor: "block" / "bar" / "underline"
+cursor_style = "block"
+cursor_blink = true
+
+# Shell to run (empty means the OS default, e.g. "/bin/zsh", "pwsh.exe")
+shell = ""
+
+# Number of scrollback lines
+scrollback = 10000
+
+# Copy as soon as text is selected
+copy_on_select = false
+
+# macOS: treat the Option key as Meta (Alt)
+option_as_meta = false
+
+# Add, override or disable key bindings
+# Format: "key combination" = "action name"
+# Use "none" to disable a binding
+[keybinds]
+# "cmd+shift+k" = "clear_scrollback"
+# "ctrl+shift+d" = "none"

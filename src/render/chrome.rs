@@ -1,0 +1,496 @@
+//! Window chrome drawn by the renderer: the tab bar and the overlays.
+
+use alacritty_terminal::vte::ansi::Rgb;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use super::atlas::AtlasFull;
+use super::gpu::{self, Batch, Instance};
+use super::text::Style;
+use super::{Renderer, quad};
+use crate::input::ime::Preedit;
+use crate::pane::Rect;
+use crate::tab::{TAB_PADDING, TabBar, TabHit};
+use crate::theme::Theme;
+use crate::ui::palette::PaletteLayout;
+use crate::ui::search::SearchBar;
+use crate::ui::toast::ToastLayout;
+
+/// Corner radius of a tab in logical pixels.
+const TAB_RADIUS: f32 = 6.0;
+const SEARCH_RADIUS: f32 = 6.0;
+const PALETTE_RADIUS: f32 = 8.0;
+
+/// How to draw the tab bar.
+pub struct TabBarScene<'a> {
+    pub theme: &'a Theme,
+    pub bar: &'a TabBar,
+    /// Index of the tab being shown.
+    pub active: usize,
+    /// What the pointer is over.
+    pub hover: Option<TabHit>,
+    /// How far the active tab is drawn from its slot while being dragged.
+    pub drag: Option<f32>,
+    /// The tab whose name is being typed, the name so far, and whether all of
+    /// it is selected.
+    pub rename: Option<(usize, &'a str, bool)>,
+    /// Text being composed by the input method, shown after the name.
+    pub preedit: Option<&'a Preedit>,
+    /// Which of the loader's dots is lit, in tabs whose shell is starting up.
+    pub loader_phase: usize,
+}
+
+/// How to draw the search bar.
+pub struct SearchBarScene<'a> {
+    pub theme: &'a Theme,
+    pub bar: &'a SearchBar,
+    /// The pane the bar belongs to; nothing is drawn outside it.
+    pub pane: Rect,
+    pub query: &'a str,
+    /// Text being composed by the input method, shown after the query.
+    pub preedit: Option<&'a Preedit>,
+}
+
+/// One candidate in the command palette.
+pub struct PaletteRow {
+    pub name: &'static str,
+    pub shortcut: Option<String>,
+    pub selected: bool,
+}
+
+/// How to draw the command palette.
+pub struct PaletteScene<'a> {
+    pub theme: &'a Theme,
+    pub layout: &'a PaletteLayout,
+    pub query: &'a str,
+    /// Text being composed by the input method, shown after the query.
+    pub preedit: Option<&'a Preedit>,
+    /// The candidates shown; `layout` has a rectangle for each.
+    pub rows: &'a [PaletteRow],
+}
+
+/// How to draw the notice under the tab bar.
+pub struct ToastScene<'a> {
+    pub theme: &'a Theme,
+    pub layout: &'a ToastLayout,
+    pub text: &'a str,
+}
+
+/// The end of `text` that fits in `columns` cells.
+fn suffix_within(text: &str, columns: usize) -> &str {
+    let mut used = 0;
+    for (index, ch) in text.char_indices().rev() {
+        used += ch.width().unwrap_or(0);
+        if used > columns {
+            return &text[index + ch.len_utf8()..];
+        }
+    }
+    text
+}
+
+/// The start of `text` that, drawn from `x` in cells of width `cell`, ends at
+/// or before `limit`.
+fn prefix_before(text: &str, x: f32, cell: f32, limit: f32) -> &str {
+    let mut columns = 0;
+    for (index, ch) in text.char_indices() {
+        columns += ch.width().unwrap_or(0);
+        if x + columns as f32 * cell > limit {
+            return &text[..index];
+        }
+    }
+    text
+}
+
+fn rounded(rect: Rect, radius: f32, color: Rgb) -> Instance {
+    Instance {
+        kind: gpu::round_kind(radius.min(rect.width / 2.0).min(rect.height / 2.0)),
+        ..quad(rect, color, 255)
+    }
+}
+
+impl Renderer {
+    /// Add the tab bar to the frame. Returns the caret's area while a tab is
+    /// being renamed, for the input method.
+    pub fn draw_tab_bar(&mut self, scene: &TabBarScene<'_>) -> Result<Option<[f32; 4]>, AtlasFull> {
+        let TabBarScene {
+            theme,
+            bar,
+            active,
+            hover,
+            drag,
+            rename,
+            preedit,
+            loader_phase,
+        } = *scene;
+        let mut caret = None;
+        let metrics = self.fonts.ui_metrics();
+        let style = Style {
+            ui: true,
+            ..Style::default()
+        };
+        let radius = TAB_RADIUS * self.scale;
+        let line = self.line_px();
+        let start = self.instances.len() as u32;
+
+        // The line under the bar.
+        self.instances.push(quad(
+            Rect::new(bar.rect.x, bar.rect.bottom() - line, bar.rect.width, line),
+            theme.divider,
+            255,
+        ));
+
+        // Text sits in the middle of a tab.
+        let baseline = |rect: &Rect| {
+            rect.y + ((rect.height - metrics.height) / 2.0).round() + metrics.baseline
+        };
+        // The active tab is drawn last, over the tabs it is dragged across.
+        let order = (0..bar.tabs.len())
+            .filter(|&index| index != active)
+            .chain(std::iter::once(active).filter(|&index| index < bar.tabs.len()));
+        for index in order {
+            let is_active = index == active;
+            let dragged;
+            let slot = match drag.filter(|_| is_active) {
+                Some(offset) => {
+                    dragged = bar.tabs[index].shifted(offset);
+                    &dragged
+                }
+                None => &bar.tabs[index],
+            };
+            if let Some((_, name, selected)) = rename.filter(|&(renamed, ..)| renamed == index) {
+                // The name is typed in place of the title: centered like it,
+                // within the padding, until it outgrows the tab.
+                self.panel(slot.rect, radius, theme);
+                let padding = (TAB_PADDING * self.scale).round();
+                let (left, right) = (slot.rect.x + padding, slot.rect.right() - padding);
+                let room = ((right - left) / metrics.width).floor().max(1.0);
+                let composing = preedit.map_or(0, |preedit| preedit.text.width());
+                // The caret takes a cell of its own.
+                let cells = ((name.width() + composing + 1) as f32).min(room);
+                let x = left + (((right - left) - cells * metrics.width) / 2.0).floor();
+                if selected {
+                    let top = slot.rect.y + ((slot.rect.height - metrics.height) / 2.0).round();
+                    let width = (cells - 1.0) * metrics.width;
+                    self.instances.push(quad(
+                        Rect::new(x, top, width, metrics.height),
+                        theme.selection,
+                        255,
+                    ));
+                }
+                caret = Some(self.input(name, preedit, (x, right), &slot.rect, theme)?);
+                continue;
+            }
+            let color = if is_active {
+                self.instances
+                    .push(rounded(slot.rect, radius, theme.tab_active));
+                theme.tab_active_text
+            } else {
+                theme.muted
+            };
+
+            // The close button appears while the pointer is over the tab, in
+            // place of whatever would be under it.
+            let on_close = hover == Some(TabHit::Close(index));
+            let hovered = on_close || hover == Some(TabHit::Tab(index));
+            let title = if hovered {
+                prefix_before(&slot.title, slot.text_x, metrics.width, slot.close.x)
+            } else {
+                &slot.title
+            };
+            self.text(title, slot.text_x, baseline(&slot.rect), color, style)?;
+            if let Some(dots) = slot.loader {
+                for (n, dot) in dots.into_iter().enumerate() {
+                    let color = if n == loader_phase {
+                        theme.accent
+                    } else {
+                        theme.muted
+                    };
+                    self.instances.push(rounded(dot, dot.width / 2.0, color));
+                }
+            }
+            if let Some(dot) = slot.dot.filter(|_| !hovered) {
+                self.instances
+                    .push(rounded(dot, dot.width / 2.0, theme.accent));
+            }
+            if hovered {
+                let close = slot.close;
+                let color = if on_close {
+                    theme.tab_active_text
+                } else {
+                    theme.muted
+                };
+                let x = close.x + ((close.width - metrics.width) / 2.0).round();
+                self.text("×", x, baseline(&close), color, style)?;
+            } else if let Some((keys, x)) = &slot.shortcut {
+                self.text(keys, *x, baseline(&slot.rect), theme.muted, style)?;
+            }
+        }
+
+        let color = if hover == Some(TabHit::New) {
+            theme.tab_active_text
+        } else {
+            theme.muted
+        };
+        let x = bar.plus.x + ((bar.plus.width - metrics.width) / 2.0).round();
+        self.text("+", x, baseline(&bar.plus), color, style)?;
+
+        self.batches.push(Batch {
+            start,
+            end: self.instances.len() as u32,
+            clip: self.clip(bar.rect),
+        });
+        Ok(caret)
+    }
+}
+
+impl Renderer {
+    /// A rounded box with a hairline border, for overlays.
+    fn panel(&mut self, rect: Rect, radius: f32, theme: &Theme) {
+        let line = self.line_px();
+        self.instances.push(rounded(rect, radius, theme.divider));
+        self.instances.push(rounded(
+            rect.inflate(-line),
+            radius - line,
+            theme.tab_active,
+        ));
+    }
+
+    /// A one-line text field: `text`, then the text being composed, then the
+    /// caret. When it is too long for the space between `x` and `right`, its
+    /// end is shown. Returns the caret's area, for the input method.
+    fn input(
+        &mut self,
+        text: &str,
+        preedit: Option<&Preedit>,
+        (x, right): (f32, f32),
+        row: &Rect,
+        theme: &Theme,
+    ) -> Result<[f32; 4], AtlasFull> {
+        let metrics = self.fonts.ui_metrics();
+        let style = Style {
+            ui: true,
+            ..Style::default()
+        };
+        let top = row.y + ((row.height - metrics.height) / 2.0).round();
+        let baseline = top + metrics.baseline;
+        let line = self.line_px();
+        // Leave a cell for the caret.
+        let columns = (((right - x) / metrics.width).floor() as usize).saturating_sub(1);
+
+        let composing = preedit.map_or("", |preedit| preedit.text.as_str());
+        let composing = suffix_within(composing, columns);
+        let text = suffix_within(text, columns - composing.width());
+        self.text(text, x, baseline, theme.tab_active_text, style)?;
+        let mut caret = x + text.width() as f32 * metrics.width;
+        if !composing.is_empty() {
+            let width = composing.width() as f32 * metrics.width;
+            self.text(composing, caret, baseline, theme.tab_active_text, style)?;
+            self.instances.push(quad(
+                Rect::new(caret, top + metrics.underline, width, line),
+                theme.tab_active_text,
+                255,
+            ));
+            caret += width;
+        }
+        self.instances.push(quad(
+            Rect::new(caret, top, line, metrics.height),
+            theme.accent,
+            255,
+        ));
+        Ok([caret, top, metrics.width, metrics.height])
+    }
+
+    /// Add the search bar to the frame. Returns where its text is being
+    /// entered.
+    pub fn draw_search_bar(&mut self, scene: &SearchBarScene<'_>) -> Result<[f32; 4], AtlasFull> {
+        let SearchBarScene {
+            theme,
+            bar,
+            pane,
+            query,
+            preedit,
+        } = *scene;
+        let metrics = self.fonts.ui_metrics();
+        let style = Style {
+            ui: true,
+            ..Style::default()
+        };
+        let start = self.instances.len() as u32;
+        self.panel(bar.rect, SEARCH_RADIUS * self.scale, theme);
+
+        let caret = self.input(
+            query,
+            preedit,
+            (bar.text_x, bar.text_right),
+            &bar.rect,
+            theme,
+        )?;
+        let baseline =
+            bar.rect.y + ((bar.rect.height - metrics.height) / 2.0).round() + metrics.baseline;
+        // In a bar squeezed into a narrow pane the input goes first.
+        if bar.text_right > bar.text_x {
+            self.text(&bar.count, bar.count_x, baseline, theme.muted, style)?;
+        }
+        for (arrow, button) in [("↑", &bar.up), ("↓", &bar.down)] {
+            let x = button.x + ((button.width - metrics.width) / 2.0).round();
+            self.text(arrow, x, baseline, theme.muted, style)?;
+        }
+
+        self.batches.push(Batch {
+            start,
+            end: self.instances.len() as u32,
+            clip: self.clip(pane),
+        });
+        Ok(caret)
+    }
+}
+
+impl Renderer {
+    /// Add the notice to the frame, over the panes.
+    pub fn draw_toast(&mut self, scene: &ToastScene<'_>) -> Result<(), AtlasFull> {
+        let ToastScene {
+            theme,
+            layout,
+            text,
+        } = *scene;
+        let metrics = self.fonts.ui_metrics();
+        let style = Style {
+            ui: true,
+            ..Style::default()
+        };
+        let rect = layout.rect;
+        let line = self.line_px();
+        let start = self.instances.len() as u32;
+        self.instances.push(quad(rect, theme.tab_active, 255));
+        self.instances.push(quad(
+            Rect::new(rect.x, rect.bottom() - line, rect.width, line),
+            theme.divider,
+            255,
+        ));
+
+        let baseline = rect.y + ((rect.height - metrics.height) / 2.0).round() + metrics.baseline;
+        let x = layout.text_x;
+        let shown = prefix_before(text, x, metrics.width, layout.text_right);
+        if shown.len() == text.len() {
+            self.text(text, x, baseline, theme.foreground, style)?;
+        } else {
+            // Cut short: end with an ellipsis in the last cell that fits.
+            let shown = prefix_before(text, x, metrics.width, layout.text_right - metrics.width);
+            self.text(shown, x, baseline, theme.foreground, style)?;
+            let end = x + shown.width() as f32 * metrics.width;
+            self.text("…", end, baseline, theme.foreground, style)?;
+        }
+
+        self.batches.push(Batch {
+            start,
+            end: self.instances.len() as u32,
+            clip: self.clip(rect),
+        });
+        Ok(())
+    }
+
+    /// Add the command palette to the frame, over everything else. Returns
+    /// where its text is being entered.
+    pub fn draw_palette(&mut self, scene: &PaletteScene<'_>) -> Result<[f32; 4], AtlasFull> {
+        let PaletteScene {
+            theme,
+            layout,
+            query,
+            preedit,
+            rows,
+        } = *scene;
+        let metrics = self.fonts.ui_metrics();
+        let style = Style {
+            ui: true,
+            ..Style::default()
+        };
+        let line = self.line_px();
+        let padding = layout.padding;
+        let baseline =
+            |row: &Rect| row.y + ((row.height - metrics.height) / 2.0).round() + metrics.baseline;
+        let start = self.instances.len() as u32;
+        self.panel(layout.rect, PALETTE_RADIUS * self.scale, theme);
+
+        let input = layout.input;
+        let caret = self.input(
+            query,
+            preedit,
+            (input.x + padding, input.right() - padding),
+            &input,
+            theme,
+        )?;
+        self.instances.push(quad(
+            Rect::new(
+                input.x + line,
+                input.bottom() - line,
+                input.width - 2.0 * line,
+                line,
+            ),
+            theme.divider,
+            255,
+        ));
+
+        if rows.is_empty()
+            && let Some(row) = layout.rows.first()
+        {
+            self.text(
+                "No matching commands",
+                row.x + padding,
+                baseline(row),
+                theme.muted,
+                style,
+            )?;
+        }
+        for (row, candidate) in layout.rows.iter().zip(rows) {
+            if candidate.selected {
+                // Inside the border.
+                self.instances.push(quad(
+                    Rect::new(row.x + line, row.y, row.width - 2.0 * line, row.height),
+                    theme.overlay_selected,
+                    255,
+                ));
+            }
+            self.text(
+                candidate.name,
+                row.x + padding,
+                baseline(row),
+                theme.foreground,
+                style,
+            )?;
+            if let Some(shortcut) = &candidate.shortcut {
+                let x = row.right() - padding - shortcut.width() as f32 * metrics.width;
+                self.text(shortcut, x, baseline(row), theme.muted, style)?;
+            }
+        }
+
+        self.batches.push(Batch {
+            start,
+            end: self.instances.len() as u32,
+            clip: self.clip(self.surface_rect()),
+        });
+        Ok(caret)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_title_is_cut_at_a_character_boundary_before_the_close_button() {
+        // Three cells of 8 px from x = 12 end at 36.
+        assert_eq!(prefix_before("api", 12.0, 8.0, 36.0), "api");
+        assert_eq!(prefix_before("api", 12.0, 8.0, 35.0), "ap");
+        // A wide character is kept or dropped whole.
+        assert_eq!(prefix_before("日本語", 0.0, 8.0, 40.0), "日本");
+        assert_eq!(prefix_before("日本語", 0.0, 8.0, 15.0), "");
+    }
+
+    #[test]
+    fn a_long_query_shows_its_end() {
+        assert_eq!(suffix_within("webhook", 10), "webhook");
+        assert_eq!(suffix_within("webhook", 4), "hook");
+        // A wide character is kept or dropped whole.
+        assert_eq!(suffix_within("検索語", 5), "索語");
+        assert_eq!(suffix_within("abc", 0), "");
+    }
+}
