@@ -231,6 +231,7 @@ mod tests {
             match action {
                 Action::Copy
                 | Action::Paste
+                | Action::SelectAll
                 | Action::FontSizeUp
                 | Action::FontSizeDown
                 | Action::FontSizeReset
@@ -252,7 +253,8 @@ mod tests {
                 | Action::NewWindow
                 | Action::Search
                 | Action::ClearScrollback
-                | Action::OpenConfig => (),
+                | Action::OpenConfig
+                | Action::Quit => (),
                 Action::CommandPalette => panic!("the palette does not list itself"),
             }
         }

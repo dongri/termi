@@ -17,6 +17,7 @@ use alacritty_terminal::term::{self, MIN_COLUMNS, MIN_SCREEN_LINES, Term, TermMo
 use alacritty_terminal::vte::ansi::{ClearMode, CursorShape, CursorStyle, Handler};
 use anyhow::Result;
 
+use crate::cli::Command;
 use crate::config::{self, Config};
 use crate::platform::{Foreground, PtyProcess};
 use crate::term_bridge::EventProxy;
@@ -140,6 +141,8 @@ pub struct Pane {
     notifier: Notifier,
     /// For asking the OS which directory the shell is in.
     process: Option<PtyProcess>,
+    /// It runs a command given on the command line instead of the shell.
+    runs_command: bool,
     size: PaneSize,
     /// Title set by the shell or the application (OSC 0 / 2).
     pub title: Option<String>,
@@ -188,26 +191,29 @@ fn term_options(config: &Config) -> term::Config {
 }
 
 impl Pane {
-    /// Start the shell in a new PTY, in `cwd` or else the home directory. `id` is
-    /// exported to the shell as its window id.
+    /// Start the shell, or `command` in its place, in a new PTY, in `cwd` or
+    /// else the home directory. `id` is exported to the shell as its window id.
     pub fn spawn(
         config: &Config,
         events: EventProxy,
         size: PaneSize,
         id: u64,
         cwd: Option<PathBuf>,
+        command: Option<&Command>,
     ) -> Result<Self> {
         let term = Arc::new(FairMutex::new(Term::new(
             term_options(config),
             &size,
             events.clone(),
         )));
-        let (notifier, process) = pty::spawn(config, term.clone(), events.clone(), size, id, cwd)?;
+        let (notifier, process) =
+            pty::spawn(config, term.clone(), events.clone(), size, id, cwd, command)?;
         Ok(Self {
             term,
             events,
             notifier,
             process,
+            runs_command: command.is_some(),
             size,
             title: None,
             at_prompt: false,
@@ -253,6 +259,17 @@ impl Pane {
     /// OS can tell.
     pub fn foreground(&self) -> Option<Foreground> {
         self.process.as_ref()?.foreground()
+    }
+
+    /// The name of the program the user would lose by closing the pane: what
+    /// the shell is running, or the command the pane was started with. `None`
+    /// while the shell is at its prompt, or if the OS cannot tell.
+    pub fn running_program(&self) -> Option<String> {
+        let foreground = self.foreground()?;
+        if foreground.is_shell && !self.runs_command {
+            return None;
+        }
+        Some(foreground.name.unwrap_or_else(|| "A program".to_owned()))
     }
 
     /// The directory the shell (or the program running in it) is in.

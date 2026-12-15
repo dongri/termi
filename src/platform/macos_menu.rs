@@ -132,12 +132,8 @@ impl Menu {
                 NSEventModifierFlags::empty(),
             );
             menu.separator();
-            menu.standard(
-                &format!("Quit {APP_NAME}"),
-                sel!(terminate:),
-                "q",
-                NSEventModifierFlags::Command,
-            );
+            // Termi's own, so that it can ask first while programs run.
+            menu.action(&format!("Quit {APP_NAME}"), Action::Quit);
         });
 
         bar.submenu("File", |menu| {
@@ -159,6 +155,7 @@ impl Menu {
         bar.submenu("Edit", |menu| {
             menu.action("Copy", Action::Copy);
             menu.action("Paste", Action::Paste);
+            menu.action("Select All", Action::SelectAll);
             menu.separator();
             menu.action("Find", Action::Search);
             menu.separator();

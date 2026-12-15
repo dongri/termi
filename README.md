@@ -53,6 +53,11 @@ way:
   composition.
 - **Clickable URLs** (`Cmd`-click), mouse reporting, bracketed paste and the
   alternate screen for Vim, tmux and friends.
+- **Mouse conveniences.** A right-click menu, rectangular selection with
+  `Option`-drag (`Alt`-drag on Linux and Windows), and middle-click paste of
+  the primary selection on Linux.
+- **Asks before closing** a pane, tab or window, or quitting, while a program
+  is still running in it.
 - **Light and dark themes** that follow the system, optional translucency
   and blur.
 - **Live configuration.** Save the file and the change is applied.
@@ -108,12 +113,27 @@ on. To sign it for distribution, set `CODESIGN_IDENTITY` to your
 | Resize pane | `Cmd+Ctrl+Arrow` | `Ctrl+Shift+Alt+Arrow` |
 | Zoom pane | `Cmd+Shift+Enter` | `Ctrl+Shift+Enter` |
 | Copy / paste | `Cmd+C` / `Cmd+V` | `Ctrl+Shift+C` / `Ctrl+Shift+V` |
+| Select all | `Cmd+A` | `Ctrl+Shift+A` |
 | Find | `Cmd+F` | `Ctrl+Shift+F` |
 | Command palette | `Cmd+Shift+P` | `Ctrl+Shift+P` |
 | Font size up / down / reset | `Cmd+=` / `Cmd+-` / `Cmd+0` | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
 | Open the config file | `Cmd+,` | `Ctrl+,` |
+| Quit | `Cmd+Q` | `Ctrl+Shift+Q` |
 
 Every binding can be changed, added or removed in the config file.
+
+## Command line
+
+```sh
+termi -d ~/src/api              # start in a directory
+termi -e htop                   # run a program instead of the shell
+termi -d ~/src/api -e vim .     # both; everything after -e goes to the program
+```
+
+`termi` stands for the executable, `Termi.app/Contents/MacOS/Termi` on macOS;
+`open -na Termi --args -e htop` passes the options to the installed app. They
+apply to the first pane; new tabs and splits start the shell as usual.
+`termi --help` lists every option.
 
 ## Configuration
 
@@ -174,20 +194,12 @@ Notes:
 
 Planned, roughly in order.
 
-**Terminal compatibility**
-
-- [ ] Kitty keyboard protocol, so `Shift+Enter` and other modified keys reach
-      the programs that tell them apart (Neovim, Helix, CLI agents)
-- [ ] Focus in / out reporting (Vim `autoread`, tmux focus events)
-- [ ] OSC 8 hyperlinks
-
 **Everyday conveniences**
 
-- [ ] Drop a file on the window to paste its path
-- [ ] Ask before closing a pane, tab or window with a running program
-- [ ] Right-click menu (copy, paste), middle-click paste on Linux
-- [ ] Rectangular selection and Select All
-- [ ] Command-line arguments (`termi -e <command>`, working directory)
+- [x] Ask before closing a pane, tab or window with a running program
+- [x] Right-click menu (copy, paste), middle-click paste on Linux
+- [x] Rectangular selection and Select All
+- [x] Command-line arguments (`termi -e <command>`, working directory)
 
 **Platforms**
 

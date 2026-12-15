@@ -13,6 +13,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::window::WindowId;
 
 use crate::action::Action;
+use crate::cli;
 use crate::config::watch::ConfigWatcher;
 use crate::config::{self, Config};
 use crate::keybind::Keybinds;
@@ -55,11 +56,15 @@ pub struct App {
     fonts: Option<JoinHandle<Fonts>>,
     /// The menu bar, on an OS that has one.
     menu: Option<Menu>,
+    /// What the command line asked of the first window, until it opens.
+    start: Option<cli::Args>,
+    /// Why the first window could not open.
+    failure: Option<anyhow::Error>,
     windows: HashMap<WindowId, Window>,
 }
 
 impl App {
-    pub fn new(event_loop: &EventLoop<UserEvent>, started: Instant) -> Self {
+    pub fn new(event_loop: &EventLoop<UserEvent>, start: cli::Args, started: Instant) -> Self {
         let config_path = config::path();
         let loaded = match &config_path {
             Some(path) => config::load(path, &Config::default()),
@@ -82,8 +87,15 @@ impl App {
             started,
             fonts,
             menu: None,
+            start: Some(start),
+            failure: None,
             windows: HashMap::new(),
         }
+    }
+
+    /// Why the app could not start, once the event loop is over.
+    pub fn take_failure(&mut self) -> Option<anyhow::Error> {
+        self.failure.take()
     }
 
     /// Build the menu bar, showing the shortcuts of the current key bindings.
@@ -115,12 +127,15 @@ impl App {
         let position = from.and_then(Window::position_for_new_window);
         let fonts_ready = self.started.elapsed();
         let opening = Instant::now();
+        // Only the first window starts the way the command line says.
+        let start = self.start.take().unwrap_or_default();
         let window = Window::new(
             event_loop,
             self.proxy.clone(),
             &self.config,
             fonts,
             position,
+            start,
         )?;
         if self.windows.is_empty() {
             log::debug!(
@@ -235,12 +250,36 @@ impl App {
                 }
             }
             Some(Request::OpenConfig) => self.open_config(id),
+            Some(Request::Quit) => {
+                let programs: Vec<String> = self
+                    .windows
+                    .values()
+                    .flat_map(Window::running_programs)
+                    .collect();
+                if programs.is_empty() {
+                    self.quit(event_loop);
+                    return;
+                }
+                if let Some(window) = self.windows.get_mut(&id) {
+                    window.ask_quit(&programs);
+                }
+            }
+            Some(Request::QuitNow) => {
+                self.quit(event_loop);
+                return;
+            }
             None => (),
         }
         // Closing the last tab (from a key binding) closes the window.
         if self.windows.get(&id).is_some_and(Window::should_close) {
             self.close_window(event_loop, id);
         }
+    }
+
+    /// Close every window, which hangs up every shell, and end the app.
+    fn quit(&mut self, event_loop: &ActiveEventLoop) {
+        self.windows.clear();
+        event_loop.exit();
     }
 
     fn close_window(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
@@ -271,7 +310,7 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         if let Err(err) = self.open_window(event_loop, None) {
-            log::error!("{err:#}");
+            self.failure = Some(err);
             event_loop.exit();
             return;
         }
@@ -332,7 +371,7 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         };
         match event {
-            WindowEvent::CloseRequested => self.close_window(event_loop, id),
+            WindowEvent::CloseRequested => window.on_close_requested(),
             WindowEvent::RedrawRequested => window.redraw(),
             WindowEvent::Resized(size) => window.on_resize(size),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {

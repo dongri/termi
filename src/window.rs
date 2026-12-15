@@ -8,10 +8,11 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::Event as TermEvent;
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Point};
+use alacritty_terminal::index::{Column, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::{self, ClipboardType, TermMode};
 use anyhow::{Context, Result, anyhow};
+use unicode_width::UnicodeWidthStr;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta};
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
@@ -20,6 +21,7 @@ use winit::window::{CursorIcon, Theme as SystemTheme, Window as WinitWindow, Win
 
 use crate::action::Action;
 use crate::app::UserEvent;
+use crate::cli::{self, Command};
 use crate::clipboard::Clipboard;
 use crate::config::{self, Config, ThemeChoice};
 use crate::input::ime::Preedit;
@@ -31,14 +33,16 @@ use crate::pane::tree::{Axis, Direction, Divider, LayoutMetrics};
 use crate::pane::{Pane, PaneId, Rect};
 use crate::platform;
 use crate::render::{
-    AtlasFull, Fonts, PaletteRow, PaletteScene, PaneScene, Presented, Renderer, SearchBarScene,
-    TabBarScene, ToastScene,
+    AtlasFull, ConfirmScene, Fonts, MenuRow, MenuScene, PaletteRow, PaletteScene, PaneScene,
+    Presented, Renderer, SearchBarScene, TabBarScene, ToastScene,
 };
 use crate::tab::{
     self, DEFAULT_TITLE, LOADER_DOTS, RepoCache, Tab, TabBar, TabBarMetrics, TabHit, TabItem,
 };
 use crate::term_bridge::EventProxy;
 use crate::theme::{self, Theme};
+use crate::ui::confirm::{Closing, Confirm, ConfirmHit, ConfirmLayout};
+use crate::ui::menu::{self, ContextMenu, MenuLayout};
 use crate::ui::palette::{Palette, PaletteHit, PaletteLayout};
 use crate::ui::scrollbar::Scrollbar;
 use crate::ui::search::{Search, SearchBar, SearchHit};
@@ -82,6 +86,11 @@ pub enum Request {
     NewWindow,
     /// Open the settings file in an editor.
     OpenConfig,
+    /// Quit, once it is known that no program is running anywhere, or the
+    /// user said to anyway.
+    Quit,
+    /// Quit now: the user said yes.
+    QuitNow,
 }
 
 /// A tab whose name is being typed in the tab bar.
@@ -181,6 +190,15 @@ pub struct Window {
     palette: Option<Palette>,
     /// Where the palette is, as of the last frame.
     palette_layout: Option<PaletteLayout>,
+    /// The question asked before closing what a program runs in. It has the
+    /// keyboard and the pointer to itself.
+    confirm: Option<Confirm>,
+    /// Where the question is, as of the last frame.
+    confirm_layout: Option<ConfirmLayout>,
+    /// The context menu, while it is open.
+    menu: Option<ContextMenu>,
+    /// Where the context menu is, as of the last frame.
+    menu_layout: Option<MenuLayout>,
     /// The search in the focused pane, while its bar is open. Keys go to it.
     search: Option<Search>,
     /// Where the search bar is, as of the last frame.
@@ -226,6 +244,7 @@ impl Window {
         config: &Config,
         mut fonts: Fonts,
         position: Option<PhysicalPosition<i32>>,
+        start: cli::Args,
     ) -> Result<Self> {
         // Size the window for the initial grid. The scale factor is only known for
         // sure once the window exists, so start from the primary monitor's.
@@ -299,6 +318,10 @@ impl Window {
             loader_deadline: None,
             palette: None,
             palette_layout: None,
+            confirm: None,
+            confirm_layout: None,
+            menu: None,
+            menu_layout: None,
             search: None,
             search_bar: None,
             search_due: None,
@@ -319,7 +342,7 @@ impl Window {
             cursor_icon: CursorIcon::Default,
             scroll_remainder: 0.0,
         };
-        window.open_tab(None)?;
+        window.open_tab(start.working_directory, start.command.as_ref())?;
         window.refresh_titles();
         window.relayout();
         window.winit.set_ime_allowed(true);
@@ -429,9 +452,15 @@ impl Window {
         ))
     }
 
-    /// Start a shell in a new pane that will occupy `rect`, in the directory `cwd`
-    /// (the home directory if `None`).
-    fn spawn_pane(&self, id: PaneId, rect: Rect, cwd: Option<PathBuf>) -> Result<Pane> {
+    /// Start a shell, or `command` in its place, in a new pane that will occupy
+    /// `rect`, in the directory `cwd` (the home directory if `None`).
+    fn spawn_pane(
+        &self,
+        id: PaneId,
+        rect: Rect,
+        cwd: Option<PathBuf>,
+        command: Option<&Command>,
+    ) -> Result<Pane> {
         let events = EventProxy::new(self.proxy.clone(), self.winit.id(), id);
         Pane::spawn(
             &self.config,
@@ -439,6 +468,7 @@ impl Window {
             self.renderer.pane_size(rect),
             self.winit.id().into(),
             cwd,
+            command,
         )
     }
 
@@ -749,6 +779,68 @@ impl Window {
             cursor_area = Some(caret);
             self.palette_layout = Some(layout);
         }
+
+        self.menu_layout = None;
+        if let Some(menu) = &self.menu {
+            let rows: Vec<MenuRow> = menu::ENTRIES
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| match *entry {
+                    menu::Entry::Item(name, action) => MenuRow {
+                        name: Some(name),
+                        shortcut: self.keybinds.shortcut(action),
+                        enabled: menu.enabled(index),
+                        highlighted: menu.highlighted == Some(index),
+                    },
+                    menu::Entry::Separator => MenuRow {
+                        name: None,
+                        shortcut: None,
+                        enabled: false,
+                        highlighted: false,
+                    },
+                })
+                .collect();
+            let shortcut_cells = rows
+                .iter()
+                .filter_map(|row| row.shortcut.as_deref())
+                .map(UnicodeWidthStr::width)
+                .max()
+                .unwrap_or(0);
+            let ui = self.renderer.ui_metrics();
+            let layout = MenuLayout::new(
+                menu.anchor,
+                self.renderer.surface_rect(),
+                self.renderer.scale(),
+                [ui.width, ui.height],
+                shortcut_cells,
+            );
+            self.renderer.draw_menu(&MenuScene {
+                theme: self.theme,
+                layout: &layout,
+                rows: &rows,
+            })?;
+            self.menu_layout = Some(layout);
+        }
+
+        self.confirm_layout = None;
+        if let Some(confirm) = &self.confirm {
+            let ui = self.renderer.ui_metrics();
+            let layout = ConfirmLayout::new(
+                confirm,
+                self.renderer.surface_rect().width,
+                self.bar.rect.bottom(),
+                self.renderer.scale(),
+                [ui.width, ui.height],
+            );
+            self.renderer.draw_confirm(&ConfirmScene {
+                theme: self.theme,
+                layout: &layout,
+                question: &confirm.question,
+                detail: &confirm.detail,
+                accept: confirm.accept,
+            })?;
+            self.confirm_layout = Some(layout);
+        }
         Ok(cursor_area)
     }
 
@@ -790,6 +882,8 @@ impl Window {
             && self.mouse_pane.is_none()
             && self.drag.is_none()
             && self.palette.is_none()
+            && self.confirm.is_none()
+            && self.menu.is_none()
             && self.bar.hit(x as f32, y as f32).is_none()
             && self.search_hit(x, y).is_none();
         if !free {
@@ -806,6 +900,10 @@ impl Window {
     pub fn on_focus(&mut self, focused: bool) {
         log::trace!("focused: {focused}");
         self.focused = focused;
+        if !focused {
+            // As a menu of the OS would.
+            self.close_menu();
+        }
         self.restart_blink();
         self.winit.request_redraw();
     }
@@ -920,7 +1018,9 @@ impl Window {
             }
             Ime::Commit(text) => {
                 self.preedit = None;
-                if self.typing_in_overlay() {
+                if self.confirm.is_some() {
+                    // Nothing is typed while the question is open.
+                } else if self.typing_in_overlay() {
                     self.insert_text(&text);
                 } else {
                     self.send_input(text.into_bytes());
@@ -937,6 +1037,15 @@ impl Window {
             return;
         }
         let pressed = event.state == ElementState::Pressed;
+        if self.confirm.is_some() {
+            if pressed {
+                self.on_confirm_key(event);
+            }
+            return;
+        }
+        if pressed && self.menu.is_some() && self.on_menu_key(event) {
+            return;
+        }
         if pressed
             && let Some(action) = self.keybinds.action(event, self.modifiers)
             && self.applies_now(action)
@@ -973,9 +1082,58 @@ impl Window {
 
     /// An action chosen in the menu bar, or typed as a shortcut the menu shows.
     pub fn on_menu(&mut self, action: Action) {
+        if let Some(confirm) = &self.confirm {
+            // Asking again for what is being asked about says yes.
+            if confirm.repeat == Some(action) {
+                self.accept_confirm();
+            }
+            return;
+        }
+        self.close_menu();
         if self.applies_now(action) {
             self.perform(action);
         }
+    }
+
+    /// A key press while the question before closing is open.
+    fn on_confirm_key(&mut self, event: &KeyEvent) {
+        let action = self.keybinds.action(event, self.modifiers);
+        if action.is_some() && self.confirm.as_ref().map(|confirm| confirm.repeat) == Some(action) {
+            self.accept_confirm();
+            return;
+        }
+        match event.logical_key {
+            Key::Named(NamedKey::Enter) => self.accept_confirm(),
+            Key::Named(NamedKey::Escape) => self.cancel_confirm(),
+            _ => (),
+        }
+    }
+
+    /// A key press while the context menu is open. Returns `false` if the key
+    /// is not the menu's: the menu closes and the key goes where it would have.
+    fn on_menu_key(&mut self, event: &KeyEvent) -> bool {
+        let Some(menu) = &mut self.menu else {
+            return false;
+        };
+        match event.logical_key {
+            Key::Named(NamedKey::Escape) => self.close_menu(),
+            Key::Named(key @ (NamedKey::ArrowUp | NamedKey::ArrowDown)) => {
+                menu.step(key == NamedKey::ArrowDown);
+                self.winit.request_redraw();
+            }
+            Key::Named(NamedKey::Enter) => {
+                let action = menu.highlighted.and_then(|index| menu.action_at(index));
+                self.close_menu();
+                if let Some(action) = action {
+                    self.perform(action);
+                }
+            }
+            _ => {
+                self.close_menu();
+                return false;
+            }
+        }
+        true
     }
 
     /// The open palette has the keyboard to itself, but for these two; a tab
@@ -1039,18 +1197,76 @@ impl Window {
     }
 
     fn paste(&mut self) {
-        let Some(text) = self.clipboard.get().filter(|text| !text.is_empty()) else {
+        if let Some(text) = self.clipboard.get() {
+            self.paste_text(&text);
+        }
+    }
+
+    /// Paste the primary selection, on an OS that has one.
+    fn paste_primary(&mut self) {
+        if let Some(text) = self.clipboard.get_primary() {
+            self.paste_text(&text);
+        }
+    }
+
+    /// Put text where typing goes, as one paste.
+    fn paste_text(&mut self, text: &str) {
+        if text.is_empty() {
             return;
-        };
+        }
         if self.typing_in_overlay() {
-            self.insert_text(&text);
+            self.insert_text(text);
             return;
         }
         let Some(mode) = self.mode_of(self.focus()) else {
             return;
         };
         let bracketed = mode.contains(TermMode::BRACKETED_PASTE);
-        self.send_input(keyboard::paste(&text, bracketed));
+        self.send_input(keyboard::paste(text, bracketed));
+    }
+
+    /// The selection is complete: it goes to the primary selection, and to the
+    /// clipboard if the settings say so.
+    fn selection_done(&mut self) {
+        if self.config.copy_on_select {
+            self.copy_selection();
+        }
+        if platform::HAS_PRIMARY_SELECTION {
+            let text = self
+                .tab()
+                .focused()
+                .and_then(|pane| pane.term.lock().selection_to_string());
+            if let Some(text) = text.filter(|text| !text.is_empty()) {
+                self.clipboard.set_primary(text);
+            }
+        }
+    }
+
+    /// Select everything in the focused pane, from the oldest line of the
+    /// scrollback to the last line with text or the cursor, whichever is lower.
+    fn select_all(&mut self) {
+        let tab = self.tab();
+        let focus = tab.tree.focus();
+        // One selection per tab.
+        for (id, pane) in &tab.panes {
+            let mut term = pane.term.lock();
+            term.selection = if *id == focus {
+                let top = term.grid().topmost_line();
+                let cursor = term.grid().cursor.point.line;
+                let mut bottom = term.grid().bottommost_line();
+                while bottom > cursor && term.grid()[bottom].is_clear() {
+                    bottom -= 1;
+                }
+                let mut selection =
+                    Selection::new(SelectionType::Lines, Point::new(top, Column(0)), Side::Left);
+                selection.update(Point::new(bottom, term.last_column()), Side::Right);
+                Some(selection)
+            } else {
+                None
+            };
+        }
+        self.selection_done();
+        self.winit.request_redraw();
     }
 
     /// Run an action. Returns `false` if it does not apply right now and the key
@@ -1059,6 +1275,7 @@ impl Window {
         match action {
             Action::Copy => self.copy_selection(),
             Action::Paste => self.paste(),
+            Action::SelectAll => self.select_all(),
             Action::FontSizeUp => self.set_font_size(self.renderer.font_size() + 1.0),
             Action::FontSizeDown => self.set_font_size(self.renderer.font_size() - 1.0),
             Action::FontSizeReset => self.set_font_size(self.config.font_size),
@@ -1106,7 +1323,7 @@ impl Window {
                     self.relayout();
                 }
             }
-            Action::ClosePane => self.close_pane(self.focus()),
+            Action::ClosePane => self.ask_close_pane(self.focus()),
             Action::NewTab => self.new_tab(),
             Action::NextTab => self.select_tab((self.active + 1) % self.tabs.len()),
             Action::PreviousTab => {
@@ -1116,6 +1333,7 @@ impl Window {
             Action::LastTab => self.select_tab(self.tabs.len() - 1),
             Action::NewWindow => self.request = Some(Request::NewWindow),
             Action::OpenConfig => self.request = Some(Request::OpenConfig),
+            Action::Quit => self.request = Some(Request::Quit),
             Action::ClearScrollback => {
                 if let Some(pane) = self.tab().focused() {
                     pane.clear_scrollback();
@@ -1158,7 +1376,7 @@ impl Window {
         let rect = tab.tree.layout(bounds, &metrics).rect(id);
         let spawned = rect
             .ok_or_else(|| anyhow!("the new pane has no place in the layout"))
-            .and_then(|rect| self.spawn_pane(id, rect, cwd));
+            .and_then(|rect| self.spawn_pane(id, rect, cwd, None));
         let tab = self.tab_mut();
         match spawned {
             Ok(pane) => {
@@ -1195,8 +1413,154 @@ impl Window {
             self.mouse_pane = None;
             self.mouse.selecting = false;
         }
+        if self.menu.as_ref().is_some_and(|menu| menu.pane == id) {
+            self.close_menu();
+        }
         self.on_focus_changed();
         self.relayout();
+    }
+
+    /// The programs that would be lost with these panes.
+    fn programs<'a>(panes: impl IntoIterator<Item = &'a Pane>) -> Vec<String> {
+        panes
+            .into_iter()
+            .filter_map(Pane::running_program)
+            .collect()
+    }
+
+    /// The programs running in any pane of the window.
+    pub fn running_programs(&self) -> Vec<String> {
+        Self::programs(self.tabs.iter().flat_map(|tab| tab.panes.values()))
+    }
+
+    /// Close something, first asking if programs are running in it. `repeat`
+    /// is the action that asked, which says yes when done again.
+    fn close_asking(&mut self, closing: Closing, programs: &[String], repeat: Option<Action>) {
+        if programs.is_empty() {
+            self.close(closing);
+            return;
+        }
+        self.confirm = Some(Confirm::new(closing, programs, repeat));
+        self.close_menu();
+        self.reset_pointer();
+        self.link = None;
+        self.preedit = None;
+        self.ime_area = None;
+        self.set_cursor_icon(CursorIcon::Default);
+        self.winit.request_redraw();
+    }
+
+    /// Close a pane, asking first if a program is running in it. Saying what
+    /// goes with it: the last pane takes its tab, the last tab the window.
+    fn ask_close_pane(&mut self, id: PaneId) {
+        let Some(index) = self.tab_of(id) else {
+            return;
+        };
+        let tab = &self.tabs[index];
+        let closing = if tab.panes.len() > 1 {
+            Closing::Pane(id)
+        } else if self.tabs.len() > 1 {
+            Closing::Tab(id)
+        } else {
+            Closing::Window
+        };
+        let programs = Self::programs(tab.panes.get(&id));
+        self.close_asking(closing, &programs, Some(Action::ClosePane));
+    }
+
+    /// Close a tab, asking first if programs are running in it.
+    fn ask_close_tab(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let closing = if self.tabs.len() > 1 {
+            Closing::Tab(tab.tree.focus())
+        } else {
+            Closing::Window
+        };
+        let programs = Self::programs(tab.panes.values());
+        self.close_asking(closing, &programs, None);
+    }
+
+    /// The OS asked to close the window (its close button, Close Window).
+    pub fn on_close_requested(&mut self) {
+        if self
+            .confirm
+            .as_ref()
+            .is_some_and(|confirm| confirm.closing == Closing::Window)
+        {
+            // Asked twice.
+            self.accept_confirm();
+            return;
+        }
+        let programs = self.running_programs();
+        self.close_asking(Closing::Window, &programs, None);
+    }
+
+    /// Ask whether to quit while `programs` run, in any window.
+    pub fn ask_quit(&mut self, programs: &[String]) {
+        self.close_asking(Closing::App, programs, Some(Action::Quit));
+    }
+
+    fn close(&mut self, closing: Closing) {
+        match closing {
+            Closing::Pane(id) => self.close_pane(id),
+            Closing::Tab(id) => {
+                if let Some(index) = self.tab_of(id) {
+                    self.close_tab(index);
+                }
+            }
+            Closing::Window => self.closing = true,
+            Closing::App => self.request = Some(Request::QuitNow),
+        }
+    }
+
+    fn accept_confirm(&mut self) {
+        if let Some(confirm) = self.confirm.take() {
+            self.confirm_layout = None;
+            self.close(confirm.closing);
+            self.winit.request_redraw();
+        }
+    }
+
+    fn cancel_confirm(&mut self) {
+        self.confirm = None;
+        self.confirm_layout = None;
+        self.winit.request_redraw();
+    }
+
+    /// Open the context menu on a pane, at the pointer.
+    fn open_menu(&mut self, id: PaneId, x: f64, y: f64) {
+        let can_copy = self.pane(id).is_some_and(|pane| {
+            pane.term
+                .lock()
+                .selection
+                .as_ref()
+                .is_some_and(|selection| !selection.is_empty())
+        });
+        self.menu = Some(ContextMenu::new(id, (x as f32, y as f32), can_copy));
+        self.reset_pointer();
+        self.link = None;
+        self.set_cursor_icon(CursorIcon::Default);
+        self.winit.request_redraw();
+    }
+
+    fn close_menu(&mut self) {
+        if self.menu.take().is_some() {
+            self.menu_layout = None;
+            self.winit.request_redraw();
+        }
+    }
+
+    /// Forget what the pointer was doing: a menu or a question took over.
+    fn reset_pointer(&mut self) {
+        self.mouse_pane = None;
+        self.mouse.selecting = false;
+        self.mouse.pressed = None;
+        self.drag = None;
+        self.tab_drag = None;
+        self.close_pressed = None;
+        self.scroll_drag = None;
     }
 
     fn focus_pane(&mut self, id: PaneId) {
@@ -1223,21 +1587,23 @@ impl Window {
         self.winit.request_redraw();
     }
 
-    /// Start a shell in a new tab at the end of the bar, in the directory `cwd`
-    /// (the home directory if `None`). The tab is not shown yet.
-    fn open_tab(&mut self, cwd: Option<PathBuf>) -> Result<()> {
+    /// Start a shell, or `command` in its place, in a new tab at the end of the
+    /// bar, in the directory `cwd` (the home directory if `None`). The tab is
+    /// not shown yet.
+    fn open_tab(&mut self, cwd: Option<PathBuf>, command: Option<&Command>) -> Result<()> {
         let id = PaneId::next();
         // A lone pane fills the tab.
-        let pane = self.spawn_pane(id, self.content_rect(), cwd)?;
+        let pane = self.spawn_pane(id, self.content_rect(), cwd, command)?;
         self.tabs.push(Tab::new(id, pane));
         self.refresh_titles();
         Ok(())
     }
 
-    /// Open a tab where the focused pane is, and show it.
+    /// Open a tab in the home directory, and show it. A new tab is for going
+    /// somewhere else, so it does not start where the focused pane is; a split
+    /// does.
     fn new_tab(&mut self) {
-        let cwd = self.tab().focused().and_then(Pane::cwd);
-        match self.open_tab(cwd) {
+        match self.open_tab(None, None) {
             Ok(()) => self.select_tab(self.tabs.len() - 1),
             Err(err) => log::error!("failed to open a tab: {err:#}"),
         }
@@ -1285,6 +1651,7 @@ impl Window {
         self.rename = None;
         self.scroll_drag = None;
         self.scroll_hover = None;
+        self.close_menu();
         self.tab_mut().activity = false;
         self.on_focus_changed();
         // The window may have been resized since the tab was last shown.
@@ -1631,6 +1998,8 @@ impl Window {
     }
 
     pub fn on_mouse_wheel(&mut self, delta: MouseScrollDelta) {
+        // The text under the menu would move away from it.
+        self.close_menu();
         let lines = match delta {
             MouseScrollDelta::LineDelta(_, y) => f64::from(y) * WHEEL_LINES,
             MouseScrollDelta::PixelDelta(delta) => {
@@ -1784,6 +2153,25 @@ impl Window {
     pub fn on_cursor_moved(&mut self, position: PhysicalPosition<f64>) {
         self.mouse.position = (position.x, position.y);
         self.mouse.inside = true;
+        if self.confirm.is_some() {
+            return;
+        }
+        if let Some(menu) = &mut self.menu {
+            let hit = self
+                .menu_layout
+                .as_ref()
+                .and_then(|layout| layout.hit(position.x as f32, position.y as f32))
+                .flatten()
+                .filter(|&index| menu.enabled(index));
+            // Off the items, the highlight stays where the keys put it.
+            if hit.is_some() && hit != menu.highlighted {
+                menu.highlighted = hit;
+                self.winit.request_redraw();
+            }
+            self.set_bar_hover(None);
+            self.set_scroll_hover(None);
+            return;
+        }
         if let Some(divider) = self.drag {
             self.drag_divider(&divider, position.x, position.y);
             return;
@@ -1880,6 +2268,61 @@ impl Window {
     pub fn on_mouse_button(&mut self, state: ElementState, button: MouseButton) {
         let pressed = state == ElementState::Pressed;
         let (x, y) = self.mouse.position;
+        // A right click, or what stands for one.
+        let context_click = button == MouseButton::Right
+            || (platform::CTRL_CLICK_IS_RIGHT_CLICK
+                && button == MouseButton::Left
+                && self.modifiers.control_key());
+        if self.confirm.is_some() {
+            // A click on a button answers; one outside the question cancels it.
+            if pressed {
+                let hit = self
+                    .confirm_layout
+                    .as_ref()
+                    .and_then(|layout| layout.hit(x as f32, y as f32));
+                match hit {
+                    Some(ConfirmHit::Accept) if button == MouseButton::Left => {
+                        self.accept_confirm();
+                    }
+                    Some(ConfirmHit::Cancel) if button == MouseButton::Left => {
+                        self.cancel_confirm();
+                    }
+                    Some(_) => (),
+                    None => self.cancel_confirm(),
+                }
+            }
+            return;
+        }
+        if let Some(menu) = &self.menu {
+            if !pressed {
+                return;
+            }
+            let hit = self
+                .menu_layout
+                .as_ref()
+                .and_then(|layout| layout.hit(x as f32, y as f32));
+            match hit {
+                Some(Some(index)) => {
+                    let chosen = matches!(button, MouseButton::Left | MouseButton::Right)
+                        .then(|| menu.action_at(index))
+                        .flatten();
+                    if let Some(action) = chosen {
+                        self.close_menu();
+                        self.perform(action);
+                    }
+                    return;
+                }
+                Some(None) => return,
+                None => {
+                    self.close_menu();
+                    // A right click elsewhere opens the menu there; any other
+                    // click only closes it.
+                    if !context_click {
+                        return;
+                    }
+                }
+            }
+        }
         if pressed && let Some(rename) = &self.rename {
             // A click in the field goes on typing; one anywhere else keeps the name.
             let in_field = matches!(
@@ -1919,7 +2362,7 @@ impl Window {
         {
             // Moving off the button before releasing cancels the close.
             if self.bar.hit(x as f32, y as f32) == Some(TabHit::Close(index)) {
-                self.close_tab(index);
+                self.ask_close_tab(index);
             }
             return;
         }
@@ -2009,6 +2452,18 @@ impl Window {
             }
             return;
         }
+        if context_click {
+            if pressed {
+                self.open_menu(id, x, y);
+            }
+            return;
+        }
+        if button == MouseButton::Middle {
+            if pressed {
+                self.paste_primary();
+            }
+            return;
+        }
         if button != MouseButton::Left {
             return;
         }
@@ -2016,7 +2471,9 @@ impl Window {
         if pressed {
             // Single click starts a character selection, double click selects
             // words, triple click selects lines; dragging extends any of them.
+            // With the block modifier held, dragging selects a rectangle.
             let kind = match self.mouse.click(Instant::now(), cell) {
+                1 if platform::block_selection_modifier(self.modifiers) => SelectionType::Block,
                 1 => SelectionType::Simple,
                 2 => SelectionType::Semantic,
                 _ => SelectionType::Lines,
@@ -2034,9 +2491,7 @@ impl Window {
             self.mouse.selecting = true;
         } else if self.mouse.selecting {
             self.mouse.selecting = false;
-            if self.config.copy_on_select {
-                self.copy_selection();
-            }
+            self.selection_done();
         }
         self.winit.request_redraw();
     }

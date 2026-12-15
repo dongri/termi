@@ -7,6 +7,8 @@ use crate::pane::tree::Direction;
 pub enum Action {
     Copy,
     Paste,
+    /// Select everything in the focused pane, scrollback included.
+    SelectAll,
     FontSizeUp,
     FontSizeDown,
     FontSizeReset,
@@ -42,6 +44,9 @@ pub enum Action {
     ClearScrollback,
     /// Open the settings file in an editor, creating it first if there is none.
     OpenConfig,
+    /// Close every window and end the app, asking first if programs are
+    /// running.
+    Quit,
 }
 
 /// Every action by the name the command palette shows, in the order it lists
@@ -68,6 +73,7 @@ pub const COMMANDS: &[(&str, Action)] = &[
     ("Find", Action::Search),
     ("Copy", Action::Copy),
     ("Paste", Action::Paste),
+    ("Select all", Action::SelectAll),
     ("Clear scrollback", Action::ClearScrollback),
     ("Increase font size", Action::FontSizeUp),
     ("Decrease font size", Action::FontSizeDown),
@@ -75,6 +81,7 @@ pub const COMMANDS: &[(&str, Action)] = &[
     ("Scroll page up", Action::ScrollPageUp),
     ("Scroll page down", Action::ScrollPageDown),
     ("Open config file", Action::OpenConfig),
+    ("Quit", Action::Quit),
     ("Go to tab 1", Action::SelectTab(0)),
     ("Go to tab 2", Action::SelectTab(1)),
     ("Go to tab 3", Action::SelectTab(2)),
@@ -133,6 +140,8 @@ mod tests {
             Some(Action::ClearScrollback)
         );
         assert_eq!(Action::named("open_config_file"), Some(Action::OpenConfig));
+        assert_eq!(Action::named("select_all"), Some(Action::SelectAll));
+        assert_eq!(Action::named("quit"), Some(Action::Quit));
         assert_eq!(
             Action::named("command_palette"),
             Some(Action::CommandPalette)

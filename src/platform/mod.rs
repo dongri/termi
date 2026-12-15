@@ -66,6 +66,7 @@ pub const DEFAULT_FONTS: &[&str] = &[];
 pub const DEFAULT_KEYBINDS: &[(&str, Action)] = &[
     ("cmd+c", Action::Copy),
     ("cmd+v", Action::Paste),
+    ("cmd+a", Action::SelectAll),
     ("cmd+=", Action::FontSizeUp),
     ("cmd++", Action::FontSizeUp),
     ("cmd+-", Action::FontSizeDown),
@@ -104,11 +105,13 @@ pub const DEFAULT_KEYBINDS: &[(&str, Action)] = &[
     ("cmd+f", Action::Search),
     ("cmd+shift+p", Action::CommandPalette),
     ("cmd+,", Action::OpenConfig),
+    ("cmd+q", Action::Quit),
 ];
 #[cfg(not(target_os = "macos"))]
 pub const DEFAULT_KEYBINDS: &[(&str, Action)] = &[
     ("ctrl+shift+c", Action::Copy),
     ("ctrl+shift+v", Action::Paste),
+    ("ctrl+shift+a", Action::SelectAll),
     ("ctrl+=", Action::FontSizeUp),
     ("ctrl++", Action::FontSizeUp),
     ("ctrl+-", Action::FontSizeDown),
@@ -147,6 +150,7 @@ pub const DEFAULT_KEYBINDS: &[(&str, Action)] = &[
     ("ctrl+shift+f", Action::Search),
     ("ctrl+shift+p", Action::CommandPalette),
     ("ctrl+,", Action::OpenConfig),
+    ("ctrl+shift+q", Action::Quit),
 ];
 
 /// Whether shortcuts are written with the symbols of the Mac keyboard (`⌘⇧D`)
@@ -161,6 +165,75 @@ pub fn link_modifier(modifiers: ModifiersState) -> bool {
     } else {
         modifiers.control_key()
     }
+}
+
+/// Whether the modifier that makes dragging select a rectangle is held: Alt,
+/// which is Option on macOS.
+pub fn block_selection_modifier(modifiers: ModifiersState) -> bool {
+    modifiers.alt_key()
+}
+
+/// Whether a click with the left button and Ctrl held stands for a right click,
+/// as it does on macOS.
+pub const CTRL_CLICK_IS_RIGHT_CLICK: bool = cfg!(target_os = "macos");
+
+/// Whether the OS has a primary selection: selected text that a middle click
+/// pastes, apart from the clipboard. X11 and Wayland have one.
+pub const HAS_PRIMARY_SELECTION: bool = cfg!(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "android",
+        target_os = "emscripten"
+    ))
+));
+
+/// The text in the primary selection.
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))
+))]
+pub fn primary_selection(clipboard: &mut arboard::Clipboard) -> Result<String, arboard::Error> {
+    use arboard::{GetExtLinux, LinuxClipboardKind};
+    clipboard
+        .get()
+        .clipboard(LinuxClipboardKind::Primary)
+        .text()
+}
+
+#[cfg(not(all(
+    unix,
+    not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))
+)))]
+pub fn primary_selection(_clipboard: &mut arboard::Clipboard) -> Result<String, arboard::Error> {
+    Err(arboard::Error::ClipboardNotSupported)
+}
+
+/// Put text in the primary selection.
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))
+))]
+pub fn set_primary_selection(
+    clipboard: &mut arboard::Clipboard,
+    text: String,
+) -> Result<(), arboard::Error> {
+    use arboard::{LinuxClipboardKind, SetExtLinux};
+    clipboard
+        .set()
+        .clipboard(LinuxClipboardKind::Primary)
+        .text(text)
+}
+
+#[cfg(not(all(
+    unix,
+    not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))
+)))]
+pub fn set_primary_selection(
+    _clipboard: &mut arboard::Clipboard,
+    _text: String,
+) -> Result<(), arboard::Error> {
+    Err(arboard::Error::ClipboardNotSupported)
 }
 
 /// Whether the tab bar takes the place of the window's title bar.

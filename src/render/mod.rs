@@ -21,7 +21,10 @@ use winit::window::Window;
 pub use self::atlas::AtlasFull;
 use self::atlas::GlyphAtlas;
 use self::cells::{Frame, Quads};
-pub use self::chrome::{PaletteRow, PaletteScene, SearchBarScene, TabBarScene, ToastScene};
+pub use self::chrome::{
+    ConfirmScene, MenuRow, MenuScene, PaletteRow, PaletteScene, SearchBarScene, TabBarScene,
+    ToastScene,
+};
 pub use self::gpu::Presented;
 use self::gpu::{Batch, Gpu, Instance};
 use self::text::Style;

@@ -1,5 +1,7 @@
 //! System clipboard access.
 
+use crate::platform;
+
 /// Lazily opened clipboard. Kept for the lifetime of the window: on X11 the owner
 /// of the clipboard has to stay alive to serve its contents.
 #[derive(Default)]
@@ -29,5 +31,20 @@ impl Clipboard {
 
     pub fn set(&mut self, text: String) {
         self.with(|clipboard| clipboard.set_text(text));
+    }
+
+    /// The text in the primary selection, on an OS that has one.
+    pub fn get_primary(&mut self) -> Option<String> {
+        if !platform::HAS_PRIMARY_SELECTION {
+            return None;
+        }
+        self.with(platform::primary_selection)
+    }
+
+    /// Put text in the primary selection, on an OS that has one.
+    pub fn set_primary(&mut self, text: String) {
+        if platform::HAS_PRIMARY_SELECTION {
+            self.with(|clipboard| platform::set_primary_selection(clipboard, text));
+        }
     }
 }

@@ -11,6 +11,8 @@ use crate::input::ime::Preedit;
 use crate::pane::Rect;
 use crate::tab::{KEYS_GAP, TAB_PADDING, TabBar, TabHit};
 use crate::theme::Theme;
+use crate::ui::confirm::{CANCEL, ConfirmLayout};
+use crate::ui::menu::MenuLayout;
 use crate::ui::palette::PaletteLayout;
 use crate::ui::search::SearchBar;
 use crate::ui::toast::ToastLayout;
@@ -19,6 +21,11 @@ use crate::ui::toast::ToastLayout;
 const TAB_RADIUS: f32 = 6.0;
 const SEARCH_RADIUS: f32 = 6.0;
 const PALETTE_RADIUS: f32 = 8.0;
+const CONFIRM_RADIUS: f32 = 8.0;
+const BUTTON_RADIUS: f32 = 5.0;
+const MENU_RADIUS: f32 = 6.0;
+/// Corner radius of the highlight of a menu item.
+const MENU_ROW_RADIUS: f32 = 4.0;
 
 /// How to draw the tab bar.
 pub struct TabBarScene<'a> {
@@ -73,6 +80,32 @@ pub struct ToastScene<'a> {
     pub theme: &'a Theme,
     pub layout: &'a ToastLayout,
     pub text: &'a str,
+}
+
+/// How to draw the question asked before closing.
+pub struct ConfirmScene<'a> {
+    pub theme: &'a Theme,
+    pub layout: &'a ConfirmLayout,
+    pub question: &'a str,
+    pub detail: &'a str,
+    /// The label of the button that closes.
+    pub accept: &'a str,
+}
+
+/// One line of the context menu: an item, or a separator without a name.
+pub struct MenuRow<'a> {
+    pub name: Option<&'a str>,
+    pub shortcut: Option<String>,
+    pub enabled: bool,
+    pub highlighted: bool,
+}
+
+/// How to draw the context menu.
+pub struct MenuScene<'a> {
+    pub theme: &'a Theme,
+    pub layout: &'a MenuLayout,
+    /// One per rectangle of `layout`.
+    pub rows: &'a [MenuRow<'a>],
 }
 
 /// The end of `text` that fits in `columns` cells.
@@ -361,10 +394,6 @@ impl Renderer {
             text,
         } = *scene;
         let metrics = self.fonts.ui_metrics();
-        let style = Style {
-            ui: true,
-            ..Style::default()
-        };
         let rect = layout.rect;
         let line = self.line_px();
         let start = self.instances.len() as u32;
@@ -376,22 +405,171 @@ impl Renderer {
         ));
 
         let baseline = rect.y + ((rect.height - metrics.height) / 2.0).round() + metrics.baseline;
-        let x = layout.text_x;
-        let shown = prefix_before(text, x, metrics.width, layout.text_right);
-        if shown.len() == text.len() {
-            self.text(text, x, baseline, theme.foreground, style)?;
-        } else {
-            // Cut short: end with an ellipsis in the last cell that fits.
-            let shown = prefix_before(text, x, metrics.width, layout.text_right - metrics.width);
-            self.text(shown, x, baseline, theme.foreground, style)?;
-            let end = x + shown.width() as f32 * metrics.width;
-            self.text("…", end, baseline, theme.foreground, style)?;
-        }
+        self.text_within(
+            text,
+            (layout.text_x, layout.text_right),
+            baseline,
+            theme.foreground,
+        )?;
 
         self.batches.push(Batch {
             start,
             end: self.instances.len() as u32,
             clip: self.clip(rect),
+        });
+        Ok(())
+    }
+
+    /// A line of UI text from `x`, cut short with an ellipsis where it would
+    /// cross `right`.
+    fn text_within(
+        &mut self,
+        text: &str,
+        (x, right): (f32, f32),
+        baseline: f32,
+        color: Rgb,
+    ) -> Result<(), AtlasFull> {
+        let cell = self.fonts.ui_metrics().width;
+        let style = Style {
+            ui: true,
+            ..Style::default()
+        };
+        let shown = prefix_before(text, x, cell, right);
+        if shown.len() == text.len() {
+            return self.text(text, x, baseline, color, style);
+        }
+        // End with an ellipsis in the last cell that fits.
+        let shown = prefix_before(text, x, cell, right - cell);
+        self.text(shown, x, baseline, color, style)?;
+        let end = x + shown.width() as f32 * cell;
+        self.text("…", end, baseline, color, style)
+    }
+
+    /// Add the question asked before closing to the frame, over everything
+    /// else.
+    pub fn draw_confirm(&mut self, scene: &ConfirmScene<'_>) -> Result<(), AtlasFull> {
+        let ConfirmScene {
+            theme,
+            layout,
+            question,
+            detail,
+            accept,
+        } = *scene;
+        let metrics = self.fonts.ui_metrics();
+        let style = Style {
+            ui: true,
+            ..Style::default()
+        };
+        let start = self.instances.len() as u32;
+        self.panel(layout.rect, CONFIRM_RADIUS * self.scale, theme);
+
+        let span = (layout.text_x, layout.text_right);
+        let bold = Style {
+            bold: true,
+            ..style
+        };
+        let shown = prefix_before(question, layout.text_x, metrics.width, layout.text_right);
+        self.text(
+            shown,
+            layout.text_x,
+            layout.question_y + metrics.baseline,
+            theme.foreground,
+            bold,
+        )?;
+        self.text_within(
+            detail,
+            span,
+            layout.detail_y + metrics.baseline,
+            theme.muted,
+        )?;
+
+        let radius = BUTTON_RADIUS * self.scale;
+        for (button, label, fill, color) in [
+            (
+                layout.cancel,
+                CANCEL,
+                theme.overlay_selected,
+                theme.foreground,
+            ),
+            (layout.accept, accept, theme.accent, theme.background),
+        ] {
+            self.instances.push(rounded(button, radius, fill));
+            let baseline =
+                button.y + ((button.height - metrics.height) / 2.0).round() + metrics.baseline;
+            self.text(
+                label,
+                button.x + layout.button_padding,
+                baseline,
+                color,
+                style,
+            )?;
+        }
+
+        self.batches.push(Batch {
+            start,
+            end: self.instances.len() as u32,
+            clip: self.clip(self.surface_rect()),
+        });
+        Ok(())
+    }
+
+    /// Add the context menu to the frame, over everything else.
+    pub fn draw_menu(&mut self, scene: &MenuScene<'_>) -> Result<(), AtlasFull> {
+        let MenuScene {
+            theme,
+            layout,
+            rows,
+        } = *scene;
+        let metrics = self.fonts.ui_metrics();
+        let style = Style {
+            ui: true,
+            ..Style::default()
+        };
+        let line = self.line_px();
+        let inset = (4.0 * self.scale).round();
+        let start = self.instances.len() as u32;
+        self.panel(layout.rect, MENU_RADIUS * self.scale, theme);
+
+        for (rect, row) in layout.rows.iter().zip(rows) {
+            let Some(name) = row.name else {
+                let y = (rect.y + (rect.height - line) / 2.0).round();
+                self.instances.push(quad(
+                    Rect::new(rect.x + inset, y, rect.width - 2.0 * inset, line),
+                    theme.divider,
+                    255,
+                ));
+                continue;
+            };
+            if row.highlighted && row.enabled {
+                self.instances.push(rounded(
+                    Rect::new(
+                        rect.x + inset,
+                        rect.y,
+                        rect.width - 2.0 * inset,
+                        rect.height,
+                    ),
+                    MENU_ROW_RADIUS * self.scale,
+                    theme.overlay_selected,
+                ));
+            }
+            let baseline =
+                rect.y + ((rect.height - metrics.height) / 2.0).round() + metrics.baseline;
+            let color = if row.enabled {
+                theme.foreground
+            } else {
+                theme.muted
+            };
+            self.text(name, rect.x + layout.padding, baseline, color, style)?;
+            if let Some(shortcut) = &row.shortcut {
+                let x = rect.right() - layout.padding - shortcut.width() as f32 * metrics.width;
+                self.text(shortcut, x, baseline, theme.muted, style)?;
+            }
+        }
+
+        self.batches.push(Batch {
+            start,
+            end: self.instances.len() as u32,
+            clip: self.clip(self.surface_rect()),
         });
         Ok(())
     }
