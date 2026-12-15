@@ -12,7 +12,9 @@ use alacritty_terminal::vte::ansi::{Color, CursorShape, Rgb};
 use super::atlas::{AtlasFull, GlyphAtlas, GlyphSlot};
 use super::gpu::{Gpu, Instance, KIND_COLOR, KIND_MASK, KIND_RECT};
 use super::text::{CellMetrics, Fonts, Style};
+use crate::config::CursorStyle;
 use crate::input::ime::Preedit;
+use crate::pane;
 use crate::theme::{self, Theme};
 
 /// How far text in an inactive pane is faded toward its background: it keeps 55%
@@ -34,6 +36,8 @@ pub struct Frame<'a> {
     pub dimmed: bool,
     /// `false` during the "off" phase of a blinking cursor.
     pub cursor_visible: bool,
+    /// Shape of the cursor when the application does not ask for one.
+    pub cursor_style: CursorStyle,
     /// Text being composed by the input method, shown at the cursor.
     pub preedit: Option<&'a Preedit>,
     /// Search matches on screen, top to bottom.
@@ -169,6 +173,7 @@ pub fn build<T: EventListener>(
         focused,
         dimmed,
         cursor_visible,
+        cursor_style,
         preedit,
         matches,
         current_match,
@@ -183,11 +188,12 @@ pub fn build<T: EventListener>(
     let content = term.renderable_content();
     let colors = content.colors;
     let cursor = content.cursor;
+    let cursor_shape = pane::cursor_shape(cursor.shape, cursor_style);
     let selection = content.selection;
     let display_offset = content.display_offset as i32;
     // The block cursor is drawn as part of its cell; composing text replaces it.
     let block_cursor =
-        focused && cursor_visible && preedit.is_none() && cursor.shape == CursorShape::Block;
+        focused && cursor_visible && preedit.is_none() && cursor_shape == CursorShape::Block;
 
     let cell_x = |column: usize| origin[0] + column as f32 * metrics.width;
     let cell_y = |row: i32| origin[1] + row as f32 * metrics.height;
@@ -395,7 +401,7 @@ pub fn build<T: EventListener>(
     // Cursor shapes that are drawn over the text instead of behind it.
     if !block_cursor && cursor_visible {
         let shape = if focused {
-            cursor.shape
+            cursor_shape
         } else {
             CursorShape::HollowBlock
         };

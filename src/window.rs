@@ -382,10 +382,7 @@ impl Window {
         if blur_behind(config) != blur_behind(&old) {
             self.winit.set_blur(blur_behind(config));
         }
-        if config.cursor_style != old.cursor_style
-            || config.cursor_blink != old.cursor_blink
-            || config.scrollback != old.scrollback
-        {
+        if config.scrollback != old.scrollback {
             self.tabs
                 .iter()
                 .flat_map(|tab| tab.panes.values())
@@ -659,6 +656,7 @@ impl Window {
                 focused: active && self.focused,
                 dimmed: !active,
                 cursor_visible: !active || self.blink_on,
+                cursor_style: self.config.cursor_style,
                 preedit: self.preedit.as_ref().filter(|_| active && !overlay),
                 bell: pane.bell_until.is_some(),
                 label: (active && zoomed).then_some("zoom"),

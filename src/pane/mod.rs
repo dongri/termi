@@ -152,17 +152,36 @@ pub struct Pane {
     pub bell_until: Option<Instant>,
 }
 
+/// The shape `Term` has for a cursor no application asked a shape for. No
+/// escape sequence selects it, so it cannot be mistaken for a request.
+///
+/// `Term` is not given the configured shape itself, because it copies its
+/// default when an application switches the blinking (`CSI ? 12 l` is part of
+/// terminfo's `cnorm`, which `vim` and `less` send as they leave) and would
+/// then show the copy whatever the settings change to.
+const UNSET_CURSOR: CursorShape = CursorShape::HollowBlock;
+
+/// The shape to draw a cursor in that `Term` has in `shape`: the configured
+/// one unless the application asked for a shape.
+pub fn cursor_shape(shape: CursorShape, configured: config::CursorStyle) -> CursorShape {
+    if shape != UNSET_CURSOR {
+        return shape;
+    }
+    match configured {
+        config::CursorStyle::Block => CursorShape::Block,
+        config::CursorStyle::Bar => CursorShape::Beam,
+        config::CursorStyle::Underline => CursorShape::Underline,
+    }
+}
+
 /// The settings `alacritty_terminal` takes.
 fn term_options(config: &Config) -> term::Config {
     term::Config {
         scrolling_history: config.scrollback,
+        // Blinking is the window's business, and follows the settings alone.
         default_cursor_style: CursorStyle {
-            shape: match config.cursor_style {
-                config::CursorStyle::Block => CursorShape::Block,
-                config::CursorStyle::Bar => CursorShape::Beam,
-                config::CursorStyle::Underline => CursorShape::Underline,
-            },
-            blinking: config.cursor_blink,
+            shape: UNSET_CURSOR,
+            blinking: false,
         },
         ..Default::default()
     }
@@ -219,8 +238,8 @@ impl Pane {
                 .is_none_or(|first| now < first + STARTUP_LIMIT)
     }
 
-    /// Take over the settings a running terminal can change: the cursor and
-    /// the length of the scrollback.
+    /// Take over the setting a running terminal can change: the length of the
+    /// scrollback.
     pub fn apply_config(&self, config: &Config) {
         self.term.lock().set_options(term_options(config));
     }
@@ -269,7 +288,55 @@ impl Drop for Pane {
 
 #[cfg(test)]
 mod tests {
+    use alacritty_terminal::event::VoidListener;
+    use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
+
     use super::*;
+
+    /// The shape the cursor is drawn in after the application sent `output`
+    /// and the settings then changed to `configured`.
+    fn cursor_after(output: &[u8], configured: config::CursorStyle) -> CursorShape {
+        let size = PaneSize::fit(800.0, 400.0, 10.0, 20.0);
+        let mut config = Config::default();
+        let mut term = Term::new(term_options(&config), &size, VoidListener);
+        let mut parser: Processor<StdSyncHandler> = Processor::new();
+        parser.advance(&mut term, output);
+        config.cursor_style = configured;
+        term.set_options(term_options(&config));
+        cursor_shape(term.renderable_content().cursor.shape, configured)
+    }
+
+    #[test]
+    fn a_new_cursor_setting_shows_after_a_program_switched_the_blinking() {
+        // terminfo's `cvvis` and `cnorm`, as `vim` sends them.
+        let vim = b"\x1b[?12;25h\x1b[?12l\x1b[?25h";
+        assert_eq!(
+            cursor_after(vim, config::CursorStyle::Bar),
+            CursorShape::Beam
+        );
+        assert_eq!(
+            cursor_after(b"", config::CursorStyle::Underline),
+            CursorShape::Underline
+        );
+    }
+
+    #[test]
+    fn a_shape_the_application_asked_for_outlives_a_new_setting() {
+        assert_eq!(
+            cursor_after(b"\x1b[4 q", config::CursorStyle::Bar),
+            CursorShape::Underline
+        );
+        // ... until it gives the cursor back.
+        assert_eq!(
+            cursor_after(b"\x1b[4 q\x1b[0 q", config::CursorStyle::Bar),
+            CursorShape::Beam
+        );
+        // A hidden cursor stays hidden.
+        assert_eq!(
+            cursor_after(b"\x1b[?25l", config::CursorStyle::Bar),
+            CursorShape::Hidden
+        );
+    }
 
     #[test]
     fn fit_rounds_down_to_whole_cells() {

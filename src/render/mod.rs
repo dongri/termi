@@ -26,6 +26,7 @@ pub use self::gpu::Presented;
 use self::gpu::{Batch, Gpu, Instance};
 use self::text::Style;
 pub use self::text::{CellMetrics, Fonts};
+use crate::config::CursorStyle;
 use crate::input::ime::Preedit;
 use crate::input::mouse::GridPosition;
 use crate::pane::{PaneSize, Rect};
@@ -51,6 +52,8 @@ pub struct PaneScene<'a> {
     pub dimmed: bool,
     /// `false` during the "off" phase of a blinking cursor.
     pub cursor_visible: bool,
+    /// Shape of the cursor when the application does not ask for one.
+    pub cursor_style: CursorStyle,
     /// Text being composed by the input method.
     pub preedit: Option<&'a Preedit>,
     /// The visual bell is flashing.
@@ -264,6 +267,7 @@ impl Renderer {
             focused: scene.focused,
             dimmed: scene.dimmed,
             cursor_visible: scene.cursor_visible,
+            cursor_style: scene.cursor_style,
             preedit: scene.preedit,
             matches: scene.matches,
             current_match: scene.current_match,
