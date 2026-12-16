@@ -36,6 +36,12 @@ copy_on_select = false
 # macOS: treat the Option key as Meta (Alt)
 option_as_meta = false
 
+# Reopen the windows of the last run at startup: their size and position,
+# tabs (with the names you gave them), split panes and each pane's directory.
+# Programs that were running and the text on screen are not restored.
+# Kept in ~/.local/state/termi/session.toml (%LOCALAPPDATA% on Windows).
+restore_session = true
+
 # Add, override or disable key bindings
 # Format: "key combination" = "action name"
 # Use "none" to disable a binding

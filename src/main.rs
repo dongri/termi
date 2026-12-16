@@ -8,6 +8,7 @@ mod keybind;
 mod pane;
 mod platform;
 mod render;
+mod session;
 mod tab;
 mod term_bridge;
 mod theme;

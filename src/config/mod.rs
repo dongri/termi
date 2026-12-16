@@ -62,6 +62,8 @@ pub struct Config {
     pub copy_on_select: bool,
     /// macOS: Option sends Meta (an ESC prefix) instead of composing characters.
     pub option_as_meta: bool,
+    /// Open the windows, tabs and panes of the last run again at startup.
+    pub restore_session: bool,
     /// Changes to the built-in key bindings, in the order they are applied.
     pub keybinds: Vec<Binding>,
 }
@@ -82,6 +84,7 @@ impl Default for Config {
             scrollback: 10_000,
             copy_on_select: false,
             option_as_meta: false,
+            restore_session: true,
             keybinds: Vec::new(),
         }
     }
@@ -207,6 +210,9 @@ pub fn parse(text: &str) -> Result<Loaded, String> {
         option_as_meta: reader
             .boolean("option_as_meta")
             .unwrap_or(defaults.option_as_meta),
+        restore_session: reader
+            .boolean("restore_session")
+            .unwrap_or(defaults.restore_session),
         keybinds: Vec::new(),
     };
     config.keybinds = reader.keybinds();
@@ -362,6 +368,7 @@ mod tests {
             scrollback = 5000
             copy_on_select = true
             option_as_meta = true
+            restore_session = false
 
             [keybinds]
             "cmd+shift+k" = "clear_scrollback"
@@ -379,6 +386,7 @@ mod tests {
         assert_eq!(config.cursor_style, CursorStyle::Bar);
         assert!(!config.cursor_blink && !config.blur);
         assert!(config.copy_on_select && config.option_as_meta);
+        assert!(!config.restore_session);
         assert_eq!(
             (config.shell.as_str(), config.scrollback),
             ("/bin/bash", 5000)

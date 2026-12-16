@@ -34,6 +34,40 @@ impl Direction {
     }
 }
 
+/// The arrangement of a tree with a `T` for each pane, apart from the tree:
+/// how a tab is saved and opened again.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shape<T> {
+    Pane(T),
+    Split {
+        axis: Axis,
+        /// Share of the space given to `first`, between 0 and 1.
+        ratio: f32,
+        first: Box<Shape<T>>,
+        second: Box<Shape<T>>,
+    },
+}
+
+impl<T> Shape<T> {
+    /// The same arrangement with `f` applied to each pane, in reading order.
+    pub fn map<U>(self, f: &mut impl FnMut(T) -> U) -> Shape<U> {
+        match self {
+            Shape::Pane(pane) => Shape::Pane(f(pane)),
+            Shape::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            } => Shape::Split {
+                axis,
+                ratio,
+                first: Box::new(first.map(f)),
+                second: Box::new(second.map(f)),
+            },
+        }
+    }
+}
+
 #[derive(Debug)]
 enum Node {
     Leaf(PaneId),
@@ -47,6 +81,45 @@ enum Node {
 }
 
 impl Node {
+    fn shape(&self) -> Shape<PaneId> {
+        match self {
+            Node::Leaf(id) => Shape::Pane(*id),
+            Node::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            } => Shape::Split {
+                axis: *axis,
+                ratio: *ratio,
+                first: Box::new(first.shape()),
+                second: Box::new(second.shape()),
+            },
+        }
+    }
+
+    fn from_shape(shape: Shape<PaneId>) -> Self {
+        match shape {
+            Shape::Pane(id) => Node::Leaf(id),
+            Shape::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            } => Node::Split {
+                axis,
+                // The layout keeps every pane at its smallest size anyway.
+                ratio: if ratio.is_finite() {
+                    ratio.clamp(0.0, 1.0)
+                } else {
+                    0.5
+                },
+                first: Box::new(Node::from_shape(*first)),
+                second: Box::new(Node::from_shape(*second)),
+            },
+        }
+    }
+
     fn first_leaf(&self) -> PaneId {
         match self {
             Node::Leaf(id) => *id,
@@ -430,6 +503,28 @@ impl PaneTree {
         }
     }
 
+    /// A tree arranged as `shape`, with the focus on its first pane.
+    pub fn from_shape(shape: Shape<PaneId>) -> Self {
+        let root = Node::from_shape(shape);
+        Self {
+            focus: root.first_leaf(),
+            root,
+            zoomed: false,
+        }
+    }
+
+    /// How the panes are arranged.
+    pub fn shape(&self) -> Shape<PaneId> {
+        self.root.shape()
+    }
+
+    /// The panes in reading order: left before right, top before bottom.
+    pub fn panes(&self) -> Vec<PaneId> {
+        let mut panes = Vec::new();
+        self.root.leaves(&mut panes);
+        panes
+    }
+
     pub fn focus(&self) -> PaneId {
         self.focus
     }
@@ -450,8 +545,7 @@ impl PaneTree {
     /// The pane after the focused one in reading order (before it, going
     /// backward), wrapping around at the ends.
     pub fn cycle(&self, forward: bool) -> PaneId {
-        let mut panes = Vec::new();
-        self.root.leaves(&mut panes);
+        let panes = self.panes();
         let Some(at) = panes.iter().position(|pane| *pane == self.focus) else {
             return self.focus;
         };
@@ -812,6 +906,44 @@ mod tests {
         assert!(tree.toggle_zoom());
         assert_eq!(tree.layout(BOUNDS, &METRICS).panes.len(), 4);
         assert!(tree.set_focus(a));
+    }
+
+    #[test]
+    fn a_tree_rebuilt_from_its_shape_lays_out_the_same() {
+        let (mut tree, panes) = nested();
+        let before = tree.layout(BOUNDS, &METRICS);
+        let divider = before.dividers[0];
+        assert!(tree.move_divider(&divider, divider.position() + 120.0));
+        let moved = tree.layout(BOUNDS, &METRICS);
+
+        let rebuilt = PaneTree::from_shape(tree.shape());
+        assert_eq!(rebuilt.layout(BOUNDS, &METRICS), moved);
+        assert_eq!(rebuilt.panes(), panes);
+        assert_eq!(rebuilt.focus(), panes[0]);
+
+        // New ids in place of the old ones, in reading order.
+        let fresh: [PaneId; 4] = ids();
+        let mut next = fresh.iter().copied();
+        let renamed = PaneTree::from_shape(tree.shape().map(&mut |_| next.next().unwrap()));
+        assert_eq!(renamed.panes(), fresh);
+    }
+
+    #[test]
+    fn a_broken_ratio_in_a_shape_is_mended() {
+        let [a, b] = ids();
+        let shape = |ratio| Shape::Split {
+            axis: Axis::Horizontal,
+            ratio,
+            first: Box::new(Shape::Pane(a)),
+            second: Box::new(Shape::Pane(b)),
+        };
+        let ratio = |tree: PaneTree| match tree.shape() {
+            Shape::Split { ratio, .. } => ratio,
+            Shape::Pane(_) => panic!("not split"),
+        };
+        assert_eq!(ratio(PaneTree::from_shape(shape(f32::NAN))), 0.5);
+        assert_eq!(ratio(PaneTree::from_shape(shape(7.0))), 1.0);
+        assert_eq!(ratio(PaneTree::from_shape(shape(0.25))), 0.25);
     }
 
     #[test]

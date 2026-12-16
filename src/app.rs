@@ -20,8 +20,9 @@ use crate::keybind::Keybinds;
 use crate::pane::PaneId;
 use crate::platform::{self, Menu};
 use crate::render::Fonts;
+use crate::session::{self, Session, WindowState};
 use crate::ui::toast;
-use crate::window::{Request, Window};
+use crate::window::{Opening, Request, Window};
 
 /// How long after the settings file was touched it is read again. Editors
 /// save in several steps; this waits for the last one.
@@ -58,6 +59,8 @@ pub struct App {
     menu: Option<Menu>,
     /// What the command line asked of the first window, until it opens.
     start: Option<cli::Args>,
+    /// Where the windows are kept between runs, if the OS has a place for it.
+    session_path: Option<PathBuf>,
     /// Why the first window could not open.
     failure: Option<anyhow::Error>,
     windows: HashMap<WindowId, Window>,
@@ -88,6 +91,7 @@ impl App {
             fonts,
             menu: None,
             start: Some(start),
+            session_path: session::path(),
             failure: None,
             windows: HashMap::new(),
         }
@@ -113,10 +117,16 @@ impl App {
             .map(Window::id)
     }
 
-    /// Open a window: the first one, or another next to the window `from`.
-    fn open_window(&mut self, event_loop: &ActiveEventLoop, from: Option<WindowId>) -> Result<()> {
+    /// Open a window: the first one, another next to the window `from`, or
+    /// one of the last session as it was.
+    fn open_window(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        from: Option<WindowId>,
+        saved: Option<WindowState>,
+    ) -> Result<()> {
         let from = from.and_then(|id| self.windows.get(&id));
-        let fonts = match (self.fonts.take(), from) {
+        let fonts = match (self.fonts.take(), from.or(self.windows.values().next())) {
             (Some(loader), _) => loader
                 .join()
                 .map_err(|_| anyhow!("the font loader panicked"))?,
@@ -124,29 +134,73 @@ impl App {
             (None, Some(window)) => window.fonts_for_new_window(),
             (None, None) => load_fonts(&self.config),
         };
-        let position = from.and_then(Window::position_for_new_window);
+        let opening = match saved {
+            Some(state) => Opening::Restore(state),
+            None => Opening::New {
+                position: from.and_then(Window::position_for_new_window),
+                // Only the first window starts the way the command line says.
+                start: self.start.take().unwrap_or_default(),
+            },
+        };
         let fonts_ready = self.started.elapsed();
-        let opening = Instant::now();
-        // Only the first window starts the way the command line says.
-        let start = self.start.take().unwrap_or_default();
-        let window = Window::new(
-            event_loop,
-            self.proxy.clone(),
-            &self.config,
-            fonts,
-            position,
-            start,
-        )?;
+        let started = Instant::now();
+        let window = Window::new(event_loop, self.proxy.clone(), &self.config, fonts, opening)?;
         if self.windows.is_empty() {
             log::debug!(
                 "window ready {:?} after launch (fonts at {fonts_ready:?})",
                 self.started.elapsed()
             );
         } else {
-            log::debug!("window opened in {:?}", opening.elapsed());
+            log::debug!("window opened in {:?}", started.elapsed());
         }
         self.windows.insert(window.id(), window);
         Ok(())
+    }
+
+    /// Open the windows of the first run, or those of the last session again
+    /// if the settings say so and the command line asks for nothing else.
+    fn open_first_windows(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
+        let asked = self
+            .start
+            .as_ref()
+            .is_some_and(|start| *start != cli::Args::default());
+        let saved = match &self.session_path {
+            Some(path) if self.config.restore_session && !asked => session::load(path).windows,
+            _ => Vec::new(),
+        };
+        for state in saved {
+            if let Err(err) = self.open_window(event_loop, None, Some(state)) {
+                log::error!("failed to reopen a window: {err:#}");
+            }
+        }
+        if self.windows.is_empty() {
+            self.open_window(event_loop, None, None)?;
+        }
+        self.start = None;
+        Ok(())
+    }
+
+    /// Keep `windows` to open them again next time; or, if the settings say
+    /// not to, forget the last session.
+    fn save_session<'a>(&self, windows: impl IntoIterator<Item = &'a Window>) {
+        let Some(path) = &self.session_path else {
+            return;
+        };
+        let saved = if self.config.restore_session {
+            let mut windows: Vec<&Window> = windows.into_iter().collect();
+            // Opened in the order they were last used in, the window in front
+            // comes back in front.
+            windows.sort_by_key(|window| window.last_focused());
+            let session = Session {
+                windows: windows.into_iter().map(Window::state).collect(),
+            };
+            session::save(path, &session)
+        } else {
+            session::forget(path)
+        };
+        if let Err(err) = saved {
+            log::warn!("cannot keep the session in {}: {err}", path.display());
+        }
     }
 
     /// Start noticing when the settings file is saved.
@@ -245,7 +299,7 @@ impl App {
     fn serve_window(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
         match self.windows.get_mut(&id).and_then(Window::take_request) {
             Some(Request::NewWindow) => {
-                if let Err(err) = self.open_window(event_loop, Some(id)) {
+                if let Err(err) = self.open_window(event_loop, Some(id), None) {
                     log::error!("failed to open a window: {err:#}");
                 }
             }
@@ -278,11 +332,16 @@ impl App {
 
     /// Close every window, which hangs up every shell, and end the app.
     fn quit(&mut self, event_loop: &ActiveEventLoop) {
+        self.save_session(self.windows.values());
         self.windows.clear();
         event_loop.exit();
     }
 
     fn close_window(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
+        // Closing the last window quits: it is the one to open next time.
+        if self.windows.len() == 1 {
+            self.save_session(self.windows.get(&id));
+        }
         self.windows.remove(&id);
         if self.windows.is_empty() {
             event_loop.exit();
@@ -309,7 +368,7 @@ impl ApplicationHandler<UserEvent> for App {
         if !self.windows.is_empty() {
             return;
         }
-        if let Err(err) = self.open_window(event_loop, None) {
+        if let Err(err) = self.open_first_windows(event_loop) {
             self.failure = Some(err);
             event_loop.exit();
             return;
@@ -350,6 +409,14 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        // The OS ends the app without asking it to close its windows first
+        // (logging out, restarting, Quit in the Dock): they are still here.
+        if !self.windows.is_empty() {
+            self.save_session(self.windows.values());
+        }
+    }
+
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // Sleep until the next timer (cursor blink, visual bell), or indefinitely.
         let now = Instant::now();
@@ -374,6 +441,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::CloseRequested => window.on_close_requested(),
             WindowEvent::RedrawRequested => window.redraw(),
             WindowEvent::Resized(size) => window.on_resize(size),
+            WindowEvent::Moved(_) => window.on_moved(),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 window.on_scale_factor(scale_factor);
             }

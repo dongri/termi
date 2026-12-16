@@ -1,6 +1,7 @@
 //! State of one window: its tabs, their panes and everything the user does to
 //! them.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
@@ -13,11 +14,13 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::{self, ClipboardType, TermMode};
 use anyhow::{Context, Result, anyhow};
 use unicode_width::UnicodeWidthStr;
-use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position, Size};
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta};
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{CursorIcon, Theme as SystemTheme, Window as WinitWindow, WindowId};
+use winit::window::{
+    CursorIcon, Fullscreen, Theme as SystemTheme, Window as WinitWindow, WindowId,
+};
 
 use crate::action::Action;
 use crate::app::UserEvent;
@@ -29,15 +32,17 @@ use crate::input::keyboard;
 use crate::input::mouse::{self, GridPosition, Mouse};
 use crate::input::url::{Link, UrlFinder};
 use crate::keybind::Keybinds;
-use crate::pane::tree::{Axis, Direction, Divider, LayoutMetrics};
+use crate::pane::tree::{Axis, Direction, Divider, LayoutMetrics, PaneTree};
 use crate::pane::{Pane, PaneId, Rect};
 use crate::platform;
 use crate::render::{
     AtlasFull, ConfirmScene, Fonts, MenuRow, MenuScene, PaletteRow, PaletteScene, PaneScene,
     Presented, Renderer, SearchBarScene, TabBarScene, ToastScene,
 };
+use crate::session::{PaneState, TabState, WindowState};
 use crate::tab::{
-    self, DEFAULT_TITLE, LOADER_DOTS, RepoCache, Tab, TabBar, TabBarMetrics, TabHit, TabItem,
+    self, DEFAULT_TITLE, LOADER_DOTS, RepoCache, TAB_BAR_HEIGHT, Tab, TabBar, TabBarMetrics,
+    TabHit, TabItem,
 };
 use crate::term_bridge::EventProxy;
 use crate::theme::{self, Theme};
@@ -53,6 +58,9 @@ const INITIAL_COLUMNS: f32 = 80.0;
 const INITIAL_ROWS: f32 = 24.0;
 /// How far a new window is placed from the one it was opened from (logical pixels).
 const NEW_WINDOW_OFFSET: f32 = 24.0;
+/// How much of a reopened window's tab bar has to be on a screen for it to
+/// keep its place, so that it can be grabbed (logical pixels).
+const MIN_VISIBLE_WIDTH: f32 = 100.0;
 /// Lines scrolled per notch of a mouse wheel.
 const WHEEL_LINES: f64 = 3.0;
 /// How far a key press moves a divider, in cells.
@@ -77,6 +85,26 @@ const TITLE_DELAY: Duration = Duration::from_millis(400);
 /// How long after output (or a resize) the list of search matches is brought
 /// up to date. The matches on screen are always current.
 const SEARCH_DELAY: Duration = Duration::from_millis(100);
+
+/// How a new window starts.
+pub enum Opening {
+    /// With one tab, running what the command line says, at `position` or
+    /// where the OS puts it.
+    New {
+        position: Option<PhysicalPosition<i32>>,
+        start: cli::Args,
+    },
+    /// As a window of the last session was.
+    Restore(WindowState),
+}
+
+/// The top-left corner of a window's frame and the size of its content, in
+/// logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Frame {
+    position: Option<(f64, f64)>,
+    size: (f64, f64),
+}
 
 /// Something a window asks the app to do, because it concerns more than the
 /// window itself.
@@ -169,6 +197,10 @@ pub struct Window {
     modifiers: ModifiersState,
     /// The window has keyboard focus.
     focused: bool,
+    /// When the window last got the keyboard focus.
+    last_focused: Option<Instant>,
+    /// Where the window is when it does not fill the screen.
+    frame: Option<Frame>,
     /// The last tab was closed; the app should close the window.
     closing: bool,
     /// What the user asked for that the app has to do.
@@ -243,8 +275,7 @@ impl Window {
         proxy: EventLoopProxy<UserEvent>,
         config: &Config,
         mut fonts: Fonts,
-        position: Option<PhysicalPosition<i32>>,
-        start: cli::Args,
+        opening: Opening,
     ) -> Result<Self> {
         // Size the window for the initial grid. The scale factor is only known for
         // sure once the window exists, so start from the primary monitor's.
@@ -270,8 +301,21 @@ impl Window {
                 .with_blur(blur_behind(config))
                 .with_visible(false),
         );
-        if let Some(position) = position {
-            attributes = attributes.with_position(position);
+        match &opening {
+            Opening::New {
+                position: Some(position),
+                ..
+            } => attributes = attributes.with_position(*position),
+            Opening::New { position: None, .. } => (),
+            Opening::Restore(state) => {
+                let (size, position) = place(state, &screens(event_loop));
+                if let Some(size) = size {
+                    attributes = attributes.with_inner_size(size);
+                }
+                if let Some(position) = position {
+                    attributes = attributes.with_position(position);
+                }
+            }
         }
         let winit = Arc::new(
             event_loop
@@ -308,6 +352,8 @@ impl Window {
             modifiers: ModifiersState::empty(),
             // The window is still hidden; `Focused` arrives once it is shown.
             focused: false,
+            last_focused: None,
+            frame: None,
             closing: false,
             request: None,
             toast: None,
@@ -342,13 +388,156 @@ impl Window {
             cursor_icon: CursorIcon::Default,
             scroll_remainder: 0.0,
         };
-        window.open_tab(start.working_directory, start.command.as_ref())?;
+        let fullscreen = match opening {
+            Opening::New { start, .. } => {
+                window.open_tab(start.working_directory, start.command.as_ref())?;
+                false
+            }
+            Opening::Restore(state) => {
+                let fullscreen = state.fullscreen;
+                window.restore_tabs(state);
+                fullscreen
+            }
+        };
+        if window.tabs.is_empty() {
+            window.open_tab(None, None)?;
+        }
+        window.note_frame();
         window.refresh_titles();
         window.relayout();
         window.winit.set_ime_allowed(true);
         window.redraw();
         window.winit.set_visible(true);
+        if fullscreen {
+            window
+                .winit
+                .set_fullscreen(Some(Fullscreen::Borderless(None)));
+        }
         Ok(window)
+    }
+
+    /// Open the tabs of a saved window, showing the one that was shown. A tab
+    /// whose shells do not start is left out.
+    fn restore_tabs(&mut self, state: WindowState) {
+        let mut active = 0;
+        for (index, saved) in state.tabs.into_iter().enumerate() {
+            match self.restore_tab(saved) {
+                Ok(tab) => {
+                    // The tab that was shown, or the closest one before it.
+                    if index <= state.active {
+                        active = self.tabs.len();
+                    }
+                    self.tabs.push(tab);
+                }
+                Err(err) => log::error!("failed to reopen a tab: {err:#}"),
+            }
+        }
+        self.active = active;
+    }
+
+    /// Start a shell in each pane of a saved tab, in the directory it was in
+    /// (the home directory if that is gone). A pane whose shell does not
+    /// start is left out.
+    fn restore_tab(&self, saved: TabState) -> Result<Tab> {
+        let mut saved_panes = Vec::new();
+        let shape = saved.panes.map(&mut |pane: PaneState| {
+            let id = PaneId::next();
+            saved_panes.push((id, pane));
+            id
+        });
+        let mut tree = PaneTree::from_shape(shape);
+        let focus = tree.panes().get(saved.focus).copied();
+        let bounds = self.content_rect();
+        let layout = tree.layout(bounds, &self.layout_metrics());
+        let mut panes = HashMap::new();
+        for (id, pane) in saved_panes {
+            let rect = layout.rect(id).unwrap_or(bounds);
+            let cwd = pane.cwd.filter(|cwd| cwd.is_dir());
+            match self.spawn_pane(id, rect, cwd, None) {
+                Ok(pane) => {
+                    panes.insert(id, pane);
+                }
+                Err(err) => {
+                    // The last pane left takes the tab along.
+                    if !tree.remove(id) {
+                        return Err(err);
+                    }
+                    log::error!("failed to reopen a pane: {err:#}");
+                }
+            }
+        }
+        if let Some(focus) = focus {
+            tree.set_focus(focus);
+        }
+        if saved.zoomed {
+            tree.toggle_zoom();
+        }
+        let mut tab = Tab::with_panes(tree, panes);
+        tab.custom_title = saved.name;
+        Ok(tab)
+    }
+
+    /// What the window is saved as, to be opened again next time.
+    pub fn state(&self) -> WindowState {
+        let fullscreen = self.winit.fullscreen().is_some();
+        let frame = if fullscreen {
+            self.frame
+        } else {
+            Some(self.current_frame())
+        };
+        let tabs = self
+            .tabs
+            .iter()
+            .map(|tab| {
+                let focus = tab.tree.focus();
+                TabState {
+                    name: tab.custom_title.clone(),
+                    panes: tab.tree.shape().map(&mut |id| PaneState {
+                        cwd: tab.panes.get(&id).and_then(Pane::cwd),
+                    }),
+                    focus: tab
+                        .tree
+                        .panes()
+                        .iter()
+                        .position(|&id| id == focus)
+                        .unwrap_or(0),
+                    zoomed: tab.tree.is_zoomed(),
+                }
+            })
+            .collect();
+        WindowState {
+            position: frame.and_then(|frame| frame.position),
+            size: frame.map(|frame| frame.size),
+            fullscreen,
+            tabs,
+            active: self.active,
+        }
+    }
+
+    fn current_frame(&self) -> Frame {
+        let scale = self.winit.scale_factor();
+        let position = self.winit.outer_position().ok().map(|position| {
+            let position = position.to_logical::<f64>(scale);
+            (position.x, position.y)
+        });
+        let size = self.winit.inner_size().to_logical::<f64>(scale);
+        Frame {
+            position,
+            size: (size.width, size.height),
+        }
+    }
+
+    /// Remember where the window is, unless it fills the screen: that is
+    /// where it goes back to.
+    fn note_frame(&mut self) {
+        if self.winit.fullscreen().is_none() {
+            self.frame = Some(self.current_frame());
+        }
+    }
+
+    /// When the window last got the keyboard focus. `None` if never.
+    pub fn last_focused(&self) -> Option<Instant> {
+        self.last_focused
     }
 
     pub fn id(&self) -> WindowId {
@@ -846,7 +1035,12 @@ impl Window {
 
     pub fn on_resize(&mut self, size: PhysicalSize<u32>) {
         self.renderer.resize(size.width, size.height);
+        self.note_frame();
         self.relayout();
+    }
+
+    pub fn on_moved(&mut self) {
+        self.note_frame();
     }
 
     pub fn on_scale_factor(&mut self, scale: f64) {
@@ -900,7 +1094,9 @@ impl Window {
     pub fn on_focus(&mut self, focused: bool) {
         log::trace!("focused: {focused}");
         self.focused = focused;
-        if !focused {
+        if focused {
+            self.last_focused = Some(Instant::now());
+        } else {
             // As a menu of the OS would.
             self.close_menu();
         }
@@ -2538,6 +2734,56 @@ impl Window {
     }
 }
 
+/// The screens, in logical pixels.
+fn screens(event_loop: &ActiveEventLoop) -> Vec<Rect> {
+    event_loop
+        .available_monitors()
+        .map(|monitor| {
+            let scale = monitor.scale_factor();
+            let position = monitor.position().to_logical::<f64>(scale);
+            let size = monitor.size().to_logical::<f64>(scale);
+            Rect::new(
+                position.x as f32,
+                position.y as f32,
+                size.width as f32,
+                size.height as f32,
+            )
+        })
+        .collect()
+}
+
+/// The size and place to reopen a saved window at, on the `screens` there
+/// are now: no larger than the largest one, and where it was only if its tab
+/// bar would be on one of them. `None` leaves it to the default or the OS.
+fn place(state: &WindowState, screens: &[Rect]) -> (Option<Size>, Option<Position>) {
+    let largest = screens
+        .iter()
+        .fold((0.0_f32, 0.0_f32), |(width, height), screen| {
+            (width.max(screen.width), height.max(screen.height))
+        });
+    let size = state.size.map(|(width, height)| {
+        let (mut width, mut height) = (width as f32, height as f32);
+        if !screens.is_empty() {
+            width = width.min(largest.0);
+            height = height.min(largest.1);
+        }
+        (width, height)
+    });
+    let position = state.position.zip(size).and_then(|((x, y), (width, _))| {
+        let (x, y) = (x as f32, y as f32);
+        let reachable = screens.iter().any(|screen| {
+            let shown = (x + width).min(screen.right()) - x.max(screen.x);
+            shown >= width.min(MIN_VISIBLE_WIDTH)
+                && y >= screen.y
+                && y + TAB_BAR_HEIGHT <= screen.bottom()
+        });
+        reachable.then(|| LogicalPosition::new(f64::from(x), f64::from(y)).into())
+    });
+    let size =
+        size.map(|(width, height)| LogicalSize::new(f64::from(width), f64::from(height)).into());
+    (size, position)
+}
+
 /// Hand a URL to the OS to open in the browser, without waiting for it.
 fn open_url(url: String) {
     let opener = thread::Builder::new()
@@ -2592,5 +2838,77 @@ mod tests {
         let start = Instant::now();
         let now = start + Duration::from_secs(5);
         assert_eq!(next_blink(start, now), now + BLINK_INTERVAL);
+    }
+
+    fn saved(position: Option<(f64, f64)>, size: Option<(f64, f64)>) -> WindowState {
+        WindowState {
+            position,
+            size,
+            fullscreen: false,
+            tabs: Vec::new(),
+            active: 0,
+        }
+    }
+
+    /// A size or a place, in logical pixels.
+    type Pair = Option<(f64, f64)>;
+
+    fn logical(place: (Option<Size>, Option<Position>)) -> (Pair, Pair) {
+        let size = place.0.map(|size| {
+            let size = size.to_logical::<f64>(1.0);
+            (size.width, size.height)
+        });
+        let position = place.1.map(|position| {
+            let position = position.to_logical::<f64>(1.0);
+            (position.x, position.y)
+        });
+        (size, position)
+    }
+
+    #[test]
+    fn a_reopened_window_keeps_its_place_while_its_tab_bar_is_on_a_screen() {
+        // A laptop screen with a larger one to its left.
+        let screens = [
+            Rect::new(0.0, 0.0, 1512.0, 982.0),
+            Rect::new(-2560.0, -300.0, 2560.0, 1440.0),
+        ];
+        let place_of = |position, size| logical(place(&saved(position, size), &screens));
+
+        assert_eq!(
+            place_of(Some((100.0, 50.0)), Some((900.0, 600.0))),
+            (Some((900.0, 600.0)), Some((100.0, 50.0)))
+        );
+        assert_eq!(
+            place_of(Some((-2000.0, -200.0)), Some((900.0, 600.0))),
+            (Some((900.0, 600.0)), Some((-2000.0, -200.0)))
+        );
+        // Mostly off the right edge, but 100 px of the bar still show.
+        assert_eq!(
+            place_of(Some((1412.0, 50.0)), Some((900.0, 600.0))).1,
+            Some((1412.0, 50.0))
+        );
+        // On a screen that is gone, or with the bar above the top.
+        assert_eq!(place_of(Some((1500.0, 50.0)), Some((900.0, 600.0))).1, None);
+        assert_eq!(place_of(Some((4000.0, 50.0)), Some((900.0, 600.0))).1, None);
+        assert_eq!(
+            place_of(Some((100.0, -100.0)), Some((900.0, 600.0))).1,
+            None
+        );
+        // Larger than any screen there is now.
+        assert_eq!(
+            place_of(Some((0.0, 0.0)), Some((5000.0, 3000.0))),
+            (Some((2560.0, 1440.0)), Some((0.0, 0.0)))
+        );
+        assert_eq!(place_of(None, None), (None, None));
+        assert_eq!(place_of(Some((100.0, 50.0)), None), (None, None));
+
+        // Nothing is known about the screens: the window is left as it was.
+        assert_eq!(
+            logical(place(
+                &saved(Some((4000.0, 50.0)), Some((900.0, 600.0))),
+                &[]
+            )),
+            (Some((900.0, 600.0)), None)
+        );
     }
 }

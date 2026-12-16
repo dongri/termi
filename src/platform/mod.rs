@@ -360,6 +360,23 @@ pub fn config_dir() -> Option<PathBuf> {
         .filter(|path| path.is_absolute())
 }
 
+/// The directory that holds what applications keep between runs:
+/// `$XDG_STATE_HOME` or `~/.local/state`, on Windows `%LOCALAPPDATA%`.
+#[cfg(not(target_os = "windows"))]
+pub fn state_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| Some(std::env::home_dir()?.join(".local").join("state")))
+}
+
+#[cfg(target_os = "windows")]
+pub fn state_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
 /// Open a text file in the editor the OS uses for text.
 pub fn open_text_file(path: &Path) -> std::io::Result<()> {
     // `open -t`: the default text editor, whatever opens `.toml` files otherwise

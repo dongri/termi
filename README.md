@@ -58,6 +58,11 @@ way:
   the primary selection on Linux.
 - **Asks before closing** a pane, tab or window, or quitting, while a program
   is still running in it.
+- **Picks up where you left off.** Windows reopen at the same size and place
+  with their tabs, the names you gave them, their splits and each shell's
+  directory, also after a restart for a macOS update. Programs that were
+  running and the text on screen are not restored; `restore_session = false`
+  turns it off.
 - **Light and dark themes** that follow the system, optional translucency
   and blur.
 - **Live configuration.** Save the file and the change is applied.
@@ -132,7 +137,8 @@ termi -d ~/src/api -e vim .     # both; everything after -e goes to the program
 
 `termi` stands for the executable, `Termi.app/Contents/MacOS/Termi` on macOS;
 `open -na Termi --args -e htop` passes the options to the installed app. They
-apply to the first pane; new tabs and splits start the shell as usual.
+apply to the first pane; new tabs and splits start the shell as usual. With
+either of them, the windows of the last session are not reopened.
 `termi --help` lists every option.
 
 ## Configuration
@@ -200,6 +206,7 @@ Planned, roughly in order.
 - [x] Right-click menu (copy, paste), middle-click paste on Linux
 - [x] Rectangular selection and Select All
 - [x] Command-line arguments (`termi -e <command>`, working directory)
+- [x] Reopen the last session's windows, tabs, splits and directories
 
 **Platforms**
 
@@ -231,7 +238,6 @@ Termi stays small on purpose. These are not planned:
 - An SSH manager or saved connections
 - AI features
 - Inline image protocols (kitty, sixel, iTerm2)
-- Session save and restore
 - Broadcasting input to several panes
 
 Ligatures may be reconsidered later.

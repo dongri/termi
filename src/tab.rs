@@ -74,9 +74,14 @@ pub struct Tab {
 
 impl Tab {
     pub fn new(id: PaneId, pane: Pane) -> Self {
+        Self::with_panes(PaneTree::new(id), HashMap::from([(id, pane)]))
+    }
+
+    /// A tab of panes already arranged in `tree`.
+    pub fn with_panes(tree: PaneTree, panes: HashMap<PaneId, Pane>) -> Self {
         Self {
-            panes: HashMap::from([(id, pane)]),
-            tree: PaneTree::new(id),
+            panes,
+            tree,
             layout: Layout::default(),
             title: DEFAULT_TITLE.to_owned(),
             detail: None,
