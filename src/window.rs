@@ -41,8 +41,8 @@ use crate::render::{
 };
 use crate::session::{PaneState, TabState, WindowState};
 use crate::tab::{
-    self, DEFAULT_TITLE, LOADER_DOTS, RepoCache, TAB_BAR_HEIGHT, Tab, TabBar, TabBarMetrics,
-    TabHit, TabItem,
+    self, DEFAULT_TITLE, LOADER_DOTS, RepoCache, TAB_BAR_HEIGHT, TAB_BAR_LEADING, Tab, TabBar,
+    TabBarMetrics, TabHit, TabItem,
 };
 use crate::term_bridge::EventProxy;
 use crate::theme::{self, Theme};
@@ -292,15 +292,15 @@ impl Window {
         );
 
         // Hidden until the first frame is drawn, so the window never flashes white.
-        let mut attributes = platform::window_attributes(
-            WinitWindow::default_attributes()
-                .with_title(DEFAULT_TITLE)
-                .with_inner_size(size)
-                .with_theme(system_theme(config.theme))
-                .with_transparent(config.opacity < 1.0)
-                .with_blur(blur_behind(config))
-                .with_visible(false),
-        );
+        // The OS's own title bar sits above the tab bar on every OS, so the
+        // window looks and moves the same everywhere.
+        let mut attributes = WinitWindow::default_attributes()
+            .with_title(DEFAULT_TITLE)
+            .with_inner_size(size)
+            .with_theme(system_theme(config.theme))
+            .with_transparent(config.opacity < 1.0)
+            .with_blur(blur_behind(config))
+            .with_visible(false);
         match &opening {
             Opening::New {
                 position: Some(position),
@@ -322,8 +322,8 @@ impl Window {
                 .create_window(attributes)
                 .context("failed to create a window")?,
         );
-        platform::take_title_bar_clicks(&winit);
         platform::set_option_as_meta(&winit, config.option_as_meta);
+        platform::fill_title_bar(&winit, config.opacity < 1.0);
 
         let renderer = Renderer::new(
             winit.clone(),
@@ -589,6 +589,7 @@ impl Window {
         }
         if config.opacity != old.opacity {
             self.winit.set_transparent(config.opacity < 1.0);
+            platform::fill_title_bar(&self.winit, config.opacity < 1.0);
             self.renderer.set_opacity(config.opacity);
         }
         if blur_behind(config) != blur_behind(&old) {
@@ -728,7 +729,7 @@ impl Window {
         let metrics = TabBarMetrics {
             width: self.renderer.surface_rect().width,
             scale,
-            leading: (platform::tab_bar_leading(self.winit.fullscreen().is_some()) * scale).round(),
+            leading: (TAB_BAR_LEADING * scale).round(),
             cell: self.renderer.ui_metrics().width,
         };
         // The last tab has keys of its own, shown where its number has none.
@@ -2180,15 +2181,7 @@ impl Window {
             }
             TabHit::Close(index) => self.close_pressed = Some(index),
             TabHit::New => self.new_tab(),
-            // Empty space behaves like the title bar it replaces: dragging it
-            // moves the window, a double click zooms it.
-            TabHit::Bar if platform::TAB_BAR_IS_TITLE_BAR => {
-                if repeated {
-                    self.winit.set_maximized(!self.winit.is_maximized());
-                } else if let Err(err) = self.winit.drag_window() {
-                    log::debug!("cannot move the window: {err}");
-                }
-            }
+            // The window is moved and zoomed from the OS's title bar above.
             TabHit::Bar => (),
         }
     }

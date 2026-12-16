@@ -20,9 +20,13 @@ const REPO_CACHE_LIMIT: usize = 512;
 
 // Tab bar dimensions in logical pixels.
 pub const TAB_BAR_HEIGHT: f32 = 36.0;
+/// Where the first tab starts, from the window's left edge.
+pub const TAB_BAR_LEADING: f32 = 12.0;
 const TAB_HEIGHT: f32 = 28.0;
 pub const TAB_PADDING: f32 = 12.0;
 const TAB_GAP: f32 = 4.0;
+/// Height of the lines between tabs.
+const TAB_DIVIDER_HEIGHT: f32 = 16.0;
 /// Padding left when the tabs are squeezed to fit the window.
 const TAB_MIN_PADDING: f32 = 4.0;
 /// The dot that marks output in a background tab, and the space before it.
@@ -305,7 +309,7 @@ pub struct TabBarMetrics {
     pub width: f32,
     /// Display scale factor.
     pub scale: f32,
-    /// Where the first tab starts (after the window buttons on macOS).
+    /// Where the first tab starts.
     pub leading: f32,
     /// Width of one character cell of the tab font.
     pub cell: f32,
@@ -495,6 +499,23 @@ impl TabBar {
             tabs: slots,
             plus: Rect::new(x, top, plus_width, tab_height),
         }
+    }
+
+    /// The faint lines between neighboring tabs, `line` pixels wide. None
+    /// touches the `active` tab, whose background sets it apart already.
+    pub fn dividers(&self, active: usize, line: f32, scale: f32) -> Vec<Rect> {
+        let height = (TAB_DIVIDER_HEIGHT * scale).round();
+        self.tabs
+            .windows(2)
+            .enumerate()
+            .filter(|&(left, _)| left != active && left + 1 != active)
+            .map(|(_, pair)| {
+                let (left, right) = (&pair[0].rect, &pair[1].rect);
+                let x = left.right() + ((right.x - left.right() - line) / 2.0).round();
+                let y = left.y + ((left.height - height) / 2.0).round();
+                Rect::new(x, y, line, height)
+            })
+            .collect()
     }
 
     /// What is at a point. `None` outside the bar.
@@ -897,5 +918,30 @@ mod tests {
         assert_eq!(bar.rect.height, 72.0);
         assert_eq!(bar.tabs[0].rect, Rect::new(170.0, 8.0, 1534.0, 56.0));
         assert_eq!(bar.tabs[0].text_x, 913.0);
+    }
+
+    #[test]
+    fn dividers_stand_between_tabs_but_not_beside_the_active_one() {
+        let items = ["a", "b", "c", "d"].map(|title| item(title, false, None));
+        let bar = TabBar::layout(items, &METRICS);
+
+        // Of a|b, b|c and c|d, the active b leaves only c|d.
+        let dividers = bar.dividers(1, 1.0, 1.0);
+        let (left, right) = (bar.tabs[2].rect, bar.tabs[3].rect);
+        assert_eq!(
+            dividers,
+            vec![Rect::new(left.right() + 2.0, 10.0, 1.0, 16.0)]
+        );
+        assert!(dividers[0].right() <= right.x);
+        // In the middle of the tabs' height.
+        assert_eq!(
+            dividers[0].y + dividers[0].height / 2.0,
+            left.y + left.height / 2.0
+        );
+
+        assert_eq!(bar.dividers(0, 1.0, 1.0).len(), 2);
+        assert_eq!(bar.dividers(3, 1.0, 1.0).len(), 2);
+        let single = TabBar::layout([item("a", false, None)], &METRICS);
+        assert!(single.dividers(0, 1.0, 1.0).is_empty());
     }
 }

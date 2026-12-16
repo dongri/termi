@@ -17,6 +17,9 @@ const KIND_COLOR: u32 = 2u;
 // A rectangle with rounded corners. The bits above the low byte of `kind` hold the
 // corner radius in quarter pixels.
 const KIND_ROUND: u32 = 3u;
+// An × from corner to corner of the quad, its bars ending round inside it. The
+// bits above the low byte of `kind` hold the bars' thickness in quarter pixels.
+const KIND_CROSS: u32 = 4u;
 
 struct Instance {
     @location(0) pos: vec2<f32>,
@@ -54,6 +57,13 @@ fn vs(@builtin(vertex_index) index: u32, instance: Instance) -> VertexOutput {
     return out;
 }
 
+// Distance from `p` to the segment from `a` to `b`.
+fn segment_distance(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let along = b - a;
+    let t = clamp(dot(p - a, along) / dot(along, along), 0.0, 1.0);
+    return length(p - a - along * t);
+}
+
 fn to_linear(c: vec3<f32>) -> vec3<f32> {
     let low = c / 12.92;
     let high = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
@@ -79,6 +89,16 @@ fn fs(in: VertexOutput) -> @location(0) vec4<f32> {
         let distance = length(max(corner, vec2<f32>(0.0))) + min(max(corner.x, corner.y), 0.0)
             - radius;
         color.a *= clamp(0.5 - distance, 0.0, 1.0);
+    } else if kind == KIND_CROSS {
+        // The ends are half a bar in from the edges, so the round caps fit.
+        let half = f32(in.kind >> 8u) * 0.125;
+        let low = vec2<f32>(half);
+        let high = in.size - low;
+        let distance = min(
+            segment_distance(in.uv, low, high),
+            segment_distance(in.uv, vec2<f32>(high.x, low.y), vec2<f32>(low.x, high.y)),
+        );
+        color.a *= clamp(half + 0.5 - distance, 0.0, 1.0);
     }
     if globals.srgb > 0.5 {
         color = vec4<f32>(to_linear(color.rgb), color.a);

@@ -19,6 +19,13 @@ use crate::ui::toast::ToastLayout;
 
 /// Corner radius of a tab in logical pixels.
 const TAB_RADIUS: f32 = 6.0;
+/// Width and height of the `+` of the new tab button, and the thickness of
+/// its bars.
+const PLUS_SIZE: f32 = 12.0;
+const PLUS_STROKE: f32 = 1.5;
+/// Width and height of the × that closes a tab, and the thickness of its bars.
+const CLOSE_SIZE: f32 = 9.0;
+const CLOSE_STROKE: f32 = 1.5;
 const SEARCH_RADIUS: f32 = 6.0;
 const PALETTE_RADIUS: f32 = 8.0;
 const CONFIRM_RADIUS: f32 = 8.0;
@@ -170,6 +177,10 @@ impl Renderer {
             theme.divider,
             255,
         ));
+        // Faint lines between the tabs, under a tab dragged across them.
+        for divider in bar.dividers(active, line, self.scale) {
+            self.instances.push(quad(divider, theme.divider, 255));
+        }
 
         // Text sits in the middle of a tab.
         let baseline = |rect: &Rect| {
@@ -251,8 +262,16 @@ impl Renderer {
                 } else {
                     theme.muted
                 };
-                let x = close.x + ((close.width - metrics.width) / 2.0).round();
-                self.text("×", x, baseline(&close), color, style)?;
+                // Drawn rather than the glyph, which is small at the tab
+                // font's size.
+                let stroke = (CLOSE_STROKE * self.scale).round().max(1.0);
+                let size = (CLOSE_SIZE * self.scale).round().min(close.width);
+                let x = close.x + ((close.width - size) / 2.0).round();
+                let y = close.y + ((close.height - size) / 2.0).round();
+                self.instances.push(Instance {
+                    kind: gpu::cross_kind(stroke),
+                    ..quad(Rect::new(x, y, size, size), color, 255)
+                });
             } else if let Some((keys, x)) = &slot.shortcut {
                 // Key by key, a little apart, as the layout measured them.
                 let gap = (KEYS_GAP * self.scale).round();
@@ -271,8 +290,19 @@ impl Renderer {
         } else {
             theme.muted
         };
-        let x = bar.plus.x + ((bar.plus.width - metrics.width) / 2.0).round();
-        self.text("+", x, baseline(&bar.plus), color, style)?;
+        // Two bars rather than the glyph, which is small at the tab font's size.
+        let stroke = (PLUS_STROKE * self.scale).round().max(1.0);
+        let size = (PLUS_SIZE * self.scale).round();
+        // As many pixels on each side of the stroke, so that it sits in the
+        // middle.
+        let size = size - (size - stroke) % 2.0;
+        let arm = (size - stroke) / 2.0;
+        let x = bar.plus.x + ((bar.plus.width - size) / 2.0).round();
+        let y = bar.plus.y + ((bar.plus.height - size) / 2.0).round();
+        self.instances
+            .push(quad(Rect::new(x, y + arm, size, stroke), color, 255));
+        self.instances
+            .push(quad(Rect::new(x + arm, y, stroke, size), color, 255));
 
         self.batches.push(Batch {
             start,

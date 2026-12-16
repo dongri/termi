@@ -16,9 +16,17 @@ pub const KIND_COLOR: u32 = 2;
 /// A rectangle with rounded corners; see `round_kind`.
 pub const KIND_ROUND: u32 = 3;
 
+/// An × from corner to corner of the quad; see `cross_kind`.
+pub const KIND_CROSS: u32 = 4;
+
 /// The `kind` of a rounded rectangle with corners of `radius` pixels.
 pub fn round_kind(radius: f32) -> u32 {
     KIND_ROUND | (((radius * 4.0).round().max(0.0) as u32) << 8)
+}
+
+/// The `kind` of an × whose bars are `stroke` pixels thick.
+pub fn cross_kind(stroke: f32) -> u32 {
+    KIND_CROSS | (((stroke * 4.0).round().max(0.0) as u32) << 8)
 }
 
 /// One quad. Layout must match `Instance` in shader.wgsl.

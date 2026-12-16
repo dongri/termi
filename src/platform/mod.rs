@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use alacritty_terminal::tty::Pty;
 use winit::event_loop::EventLoopBuilder;
 use winit::keyboard::ModifiersState;
-use winit::window::{Window, WindowAttributes};
+use winit::window::Window;
 
 use crate::action::Action;
 use crate::app::UserEvent;
@@ -236,90 +236,6 @@ pub fn set_primary_selection(
     Err(arboard::Error::ClipboardNotSupported)
 }
 
-/// Whether the tab bar takes the place of the window's title bar.
-pub const TAB_BAR_IS_TITLE_BAR: bool = cfg!(target_os = "macos");
-
-/// Where the first tab starts, in logical pixels from the window's left edge.
-pub fn tab_bar_leading(fullscreen: bool) -> f32 {
-    // The window buttons of macOS end 69 px from the edge, and the tabs start
-    // 16 px after them. A full-screen window has no buttons.
-    if TAB_BAR_IS_TITLE_BAR && !fullscreen {
-        85.0
-    } else {
-        12.0
-    }
-}
-
-/// Adjust the attributes of a new window for this OS.
-#[cfg(target_os = "macos")]
-pub fn window_attributes(attributes: WindowAttributes) -> WindowAttributes {
-    use winit::platform::macos::WindowAttributesExtMacOS;
-
-    // The content covers the title bar, so the tabs can be drawn next to the
-    // window buttons.
-    attributes
-        .with_titlebar_transparent(true)
-        .with_fullsize_content_view(true)
-        .with_title_hidden(true)
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn window_attributes(attributes: WindowAttributes) -> WindowAttributes {
-    attributes
-}
-
-/// Make clicks in the title bar area reach the window like any other click.
-///
-/// AppKit moves the window itself when the mouse goes down over a view in the
-/// title bar area that answers `mouseDownCanMoveWindow` with YES, which is what
-/// winit's view inherits. Answering NO lets the tabs up there be clicked; empty
-/// parts of the tab bar then move the window through `Window::drag_window`.
-#[cfg(target_os = "macos")]
-pub fn take_title_bar_clicks(window: &Window) {
-    use objc2::ffi::{class_addMethod, object_getClass};
-    use objc2::runtime::{AnyObject, Bool, Imp, Sel};
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-    extern "C-unwind" fn can_move_window(_view: *mut AnyObject, _selector: Sel) -> Bool {
-        Bool::NO
-    }
-
-    let Ok(handle) = window.window_handle() else {
-        return;
-    };
-    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-        return;
-    };
-    let view: *const AnyObject = handle.ns_view.as_ptr().cast();
-    // `BOOL` is a C `bool` on Apple Silicon and a `signed char` on Intel.
-    let types = if cfg!(target_arch = "aarch64") {
-        c"B@:"
-    } else {
-        c"c@:"
-    };
-    // SAFETY: `view` is the live NSView of `window`, so it has a class. The
-    // function has the signature Objective-C calls a `BOOL` getter with (the
-    // receiver and the selector), which is all the transmute to the untyped
-    // `Imp` erases, and `types` describes that signature in a NUL-terminated
-    // string. Adding a method that the class already has (a second window)
-    // changes nothing.
-    unsafe {
-        let class = object_getClass(view).cast_mut();
-        let imp: Imp = std::mem::transmute(
-            can_move_window as extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool,
-        );
-        class_addMethod(
-            class,
-            objc2::sel!(mouseDownCanMoveWindow),
-            imp,
-            types.as_ptr(),
-        );
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn take_title_bar_clicks(_window: &Window) {}
-
 /// Whether Alt + a character sends an ESC prefix (Meta). On macOS, Option
 /// composes characters (å, ∂, ...) instead, unless the user asks for Meta
 /// (`option_as_meta`).
@@ -341,6 +257,77 @@ pub fn set_option_as_meta(window: &Window, enabled: bool) {
 
 #[cfg(not(target_os = "macos"))]
 pub fn set_option_as_meta(_window: &Window, _enabled: bool) {}
+
+/// Give the title bar the system's window color while the window is
+/// transparent.
+///
+/// AppKit paints the title bar with the window's background, which a
+/// transparent window has clear: the desktop would show through it. A box
+/// filled with the window color goes under the title and the buttons instead,
+/// and follows the light or dark appearance by itself. Elsewhere the title bar
+/// is the OS's or the toolkit's, and stays opaque.
+#[cfg(target_os = "macos")]
+pub fn fill_title_bar(window: &Window, transparent: bool) {
+    use objc2::{MainThreadMarker, MainThreadOnly};
+    use objc2_app_kit::{
+        NSAutoresizingMaskOptions, NSBox, NSBoxType, NSColor, NSTitlePosition,
+        NSUserInterfaceItemIdentification, NSView, NSWindowButton, NSWindowOrderingMode,
+    };
+    use objc2_foundation::NSString;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: the handle holds the live NSView of `window`, which outlives
+    // this call.
+    let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
+    let Some(button) = view
+        .window()
+        .and_then(|window| window.standardWindowButton(NSWindowButton::CloseButton))
+    else {
+        return;
+    };
+    // The view that holds the window buttons and the title is the title bar.
+    // SAFETY: the button is in the window's view hierarchy, which nothing
+    // changes during this call, so its superview is alive.
+    let Some(title_bar) = (unsafe { button.superview() }) else {
+        return;
+    };
+
+    let name = NSString::from_str("termi-title-bar-fill");
+    let existing = title_bar.subviews().iter().find(|subview| {
+        subview
+            .identifier()
+            .is_some_and(|identifier| identifier.isEqualToString(&name))
+    });
+    match existing {
+        Some(fill) => fill.setHidden(!transparent),
+        None if transparent => {
+            let fill = NSBox::initWithFrame(NSBox::alloc(mtm), title_bar.bounds());
+            fill.setBoxType(NSBoxType::Custom);
+            fill.setTitlePosition(NSTitlePosition::NoTitle);
+            fill.setBorderWidth(0.0);
+            fill.setFillColor(&NSColor::windowBackgroundColor());
+            fill.setAutoresizingMask(
+                NSAutoresizingMaskOptions::ViewWidthSizable
+                    | NSAutoresizingMaskOptions::ViewHeightSizable,
+            );
+            fill.setIdentifier(Some(&name));
+            title_bar.addSubview_positioned_relativeTo(&fill, NSWindowOrderingMode::Below, None);
+        }
+        None => (),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn fill_title_bar(_window: &Window, _transparent: bool) {}
 
 /// The directory that holds the settings directories of applications:
 /// `$XDG_CONFIG_HOME` or `~/.config`, on Windows `%APPDATA%`.

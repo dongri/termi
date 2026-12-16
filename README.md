@@ -30,16 +30,17 @@ way:
   dependencies few.
 - **Simple.** No settings window and no profiles. One TOML file with a dozen
   options, all of them optional.
-- **Good-looking.** Almost no chrome: a 1 px divider between panes, a tab bar
-  merged into the title bar, and nothing else.
+- **Good-looking.** Almost no chrome: the system's title bar, a tab bar under
+  it, a 1 px divider between panes, and nothing else. The same on macOS, Linux
+  and Windows.
 - **Focused.** The features engineers use every day, and a
   [short list of things it will not do](#non-goals).
 
 ## Features
 
-- **Tabs** in the title bar, titled after the git repository or directory and
-  the program running in it (`api · vim`). Reorder by dragging, rename with a
-  double click.
+- **Tabs** in a bar under the title bar, shown even with a single tab, titled
+  after the git repository or directory and the program running in it
+  (`api · vim`). Reorder by dragging, rename with a double click.
 - **Split panes**, nested as deep as you like. Panes on an axis share it
   equally; resize with the mouse or the keyboard, zoom one temporarily, and
   inactive panes dim.
