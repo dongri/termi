@@ -24,8 +24,6 @@ const HIDE_AFTER: Duration = Duration::from_secs(10);
 /// A process that keeps the CPU busy this long is wanted.
 const WANTED_AFTER: Duration = Duration::from_secs(5 * 60);
 
-/// How often the title changes while it shows something that moves.
-pub const TICK: Duration = Duration::from_millis(250);
 /// How long a tab's work that ended out of sight is reported.
 pub const FINISHED_FOR: Duration = Duration::from_secs(10);
 /// Work in a tab out of sight is reported while it prints something at
@@ -40,6 +38,10 @@ const ITEM_SEPARATOR: &str = "  │  ";
 /// The fan, turning clockwise.
 const FAN: [char; 4] = ['◐', '◓', '◑', '◒'];
 const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+/// Steps of the spinner a second: with the clock beside it, the title of
+/// work going on changes once a second. Each change costs the OS a redraw of
+/// the title bar, a few milliseconds of CPU.
+const SPINNER_SPEED: f32 = 1.0;
 /// Segments of a progress bar.
 const PROGRESS_SEGMENTS: usize = 5;
 
@@ -279,8 +281,8 @@ pub enum WorkState {
 pub struct Frames {
     /// How far the fan has turned, in quarter turns.
     pub fan: f32,
-    /// Ticks so far, for the spinner of running work.
-    pub spinner: usize,
+    /// How far the spinner of running work has gone, in steps.
+    pub spinner: f32,
 }
 
 impl Frames {
@@ -288,11 +290,23 @@ impl Frames {
     /// the hog uses, a quarter turn a second per core.
     pub fn advance(&mut self, elapsed: Duration, hog: Option<&Hog>) {
         if let Some(hog) = hog {
-            let speed = (hog.percent / 100.0).clamp(1.0, 4.0);
-            self.fan = (self.fan + elapsed.as_secs_f32() * speed) % FAN.len() as f32;
+            self.fan = (self.fan + elapsed.as_secs_f32() * fan_speed(hog)) % FAN.len() as f32;
         }
-        self.spinner = self.spinner.wrapping_add(1);
+        self.spinner =
+            (self.spinner + elapsed.as_secs_f32() * SPINNER_SPEED) % SPINNER.len() as f32;
     }
+}
+
+/// How long the title stays as it is while something in it moves: a quarter
+/// turn of the fan, or a second, in which the clocks and spinners of work
+/// step once together.
+pub fn tick(hog: Option<&Hog>) -> Duration {
+    Duration::from_secs_f32(1.0 / hog.map_or(SPINNER_SPEED, fan_speed))
+}
+
+/// Quarter turns of the fan a second.
+fn fan_speed(hog: &Hog) -> f32 {
+    (hog.percent / 100.0).clamp(1.0, 4.0)
 }
 
 /// The window title: the name of the tab shown, then the CPU hog, then the
@@ -350,7 +364,7 @@ fn work_item(work: &Work<'_>, frames: Frames) -> String {
     };
     match work.state {
         WorkState::Running { elapsed, progress } => {
-            let spinner = SPINNER[frames.spinner % SPINNER.len()];
+            let spinner = SPINNER[frames.spinner as usize % SPINNER.len()];
             let mut item = format!("{spinner} {who} {}", clock(elapsed));
             if let Some(progress) = progress {
                 item.push_str(&format!(
@@ -553,5 +567,28 @@ mod tests {
         fast.advance(Duration::from_millis(500), Some(&hog(400.0)));
         assert_eq!((slow.fan, fast.fan), (0.5, 2.0));
         assert_eq!(progress_bar(1.0), "▰▰▰▰▰");
+    }
+
+    #[test]
+    fn the_title_moves_once_a_second_unless_the_fan_turns_faster() {
+        let hog = |percent| Hog {
+            name: "x".to_owned(),
+            percent,
+            since: Instant::now(),
+        };
+        assert_eq!(tick(None), Duration::from_secs(1));
+        assert_eq!(tick(Some(&hog(80.0))), Duration::from_secs(1));
+        assert_eq!(tick(Some(&hog(400.0))), Duration::from_millis(250));
+
+        // However fast the fan turns, the spinner steps once a second.
+        let mut frames = Frames::default();
+        let busy = hog(400.0);
+        let spinners: Vec<usize> = (0..8)
+            .map(|_| {
+                frames.advance(tick(Some(&busy)), Some(&busy));
+                frames.spinner as usize
+            })
+            .collect();
+        assert_eq!(spinners, [0, 0, 0, 1, 1, 1, 1, 2]);
     }
 }

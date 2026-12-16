@@ -264,6 +264,10 @@ pub struct Window {
     scroll_drag: Option<ScrollDrag>,
     /// Title last given to the OS for the window.
     window_title: String,
+    /// The name of the tab shown, as that title gives it.
+    window_name: String,
+    /// The window is out of sight: covered, minimized or on another desktop.
+    occluded: bool,
     /// The process that keeps the CPU busy, as the app last heard.
     hog: Option<Hog>,
     /// Where the animations in the title are.
@@ -392,6 +396,8 @@ impl Window {
             scroll_hover: None,
             scroll_drag: None,
             window_title: DEFAULT_TITLE.to_owned(),
+            window_name: DEFAULT_TITLE.to_owned(),
+            occluded: false,
             hog: None,
             title_frames: status::Frames::default(),
             title_deadline: None,
@@ -552,10 +558,6 @@ impl Window {
 
     pub fn id(&self) -> WindowId {
         self.winit.id()
-    }
-
-    pub fn request_redraw(&self) {
-        self.winit.request_redraw();
     }
 
     pub fn is_focused(&self) -> bool {
@@ -1206,11 +1208,12 @@ impl Window {
         }
 
         if self.title_moves(now) {
-            let mut deadline = *self.title_deadline.get_or_insert(now + status::TICK);
+            let step = status::tick(self.hog.as_ref());
+            let mut deadline = *self.title_deadline.get_or_insert(now + step);
             if now >= deadline {
-                self.title_frames.advance(status::TICK, self.hog.as_ref());
+                self.title_frames.advance(step, self.hog.as_ref());
                 self.update_window_title(now);
-                deadline = now + status::TICK;
+                deadline = now + step;
                 self.title_deadline = Some(deadline);
             }
             next = Some(next.map_or(deadline, |next| next.min(deadline)));
@@ -1912,7 +1915,7 @@ impl Window {
         }
         let now = Instant::now();
         self.track_jobs(now);
-        self.update_window_title(now);
+        self.title_news(now);
     }
 
     /// Notice the programs the tabs' shells start and end, and how far those
@@ -2008,30 +2011,58 @@ impl Window {
     /// The title tells something that changes by itself: a turning fan, a
     /// clock, a notice that runs out.
     fn title_moves(&self, now: Instant) -> bool {
-        self.config.title_status && (self.hog.is_some() || !self.background_work(now).is_empty())
+        self.config.title_status
+            && !self.occluded
+            && (self.hog.is_some() || !self.background_work(now).is_empty())
+    }
+
+    /// Something the title tells may have changed. While the title moves, its
+    /// next step, a second away at most, tells it along with the rest, so that
+    /// a program printing its progress many times a second does not make the
+    /// OS redraw the title bar as often; a new name for the tab shown is told
+    /// at once.
+    fn title_news(&mut self, now: Instant) {
+        if self.title_deadline.is_none() || self.tabs[self.active].full_title() != self.window_name
+        {
+            self.update_window_title(now);
+        }
     }
 
     /// Give the OS the window's title (it shows in the title bar, the window
     /// list and the task switcher): the tab shown, then what the status tells.
     fn update_window_title(&mut self, now: Instant) {
         let name = self.tabs[self.active].full_title();
-        let title = if self.config.title_status {
+        // Out of sight the title gives the name alone: what moves in it would
+        // only make the OS redraw it, and would stand still where the OS lists
+        // the window (the Dock's menu, the Window menu).
+        let title = if self.config.title_status && !self.occluded {
             let work = self.background_work(now);
             status::title(&name, self.hog.as_ref(), &work, self.title_frames, now)
         } else {
-            name
+            name.clone()
         };
         if title != self.window_title {
             self.winit.set_title(&title);
             self.window_title = title;
         }
+        self.window_name = name;
+    }
+
+    /// The window went out of sight (covered, minimized, on another desktop),
+    /// or came back.
+    pub fn on_occluded(&mut self, occluded: bool) {
+        self.occluded = occluded;
+        if !occluded {
+            self.winit.request_redraw();
+        }
+        self.update_window_title(Instant::now());
     }
 
     /// The app heard which process keeps the CPU busy, if any.
     pub fn set_hog(&mut self, hog: Option<Hog>) {
         if hog != self.hog {
             self.hog = hog;
-            self.update_window_title(Instant::now());
+            self.title_news(Instant::now());
         }
     }
 

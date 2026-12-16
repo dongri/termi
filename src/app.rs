@@ -489,7 +489,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::MouseInput { state, button, .. } => window.on_mouse_button(state, button),
             WindowEvent::Focused(focused) => window.on_focus(focused),
             WindowEvent::ThemeChanged(_) => window.on_system_theme(),
-            WindowEvent::Occluded(false) => window.request_redraw(),
+            WindowEvent::Occluded(occluded) => window.on_occluded(occluded),
             _ => (),
         }
         self.serve_window(event_loop, id);

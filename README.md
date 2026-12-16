@@ -180,6 +180,14 @@ that you may want to know about, Termi adds it after a dash; the rest of the
 time the title is just the tab's name. The OS draws the title, so this costs
 no frames. It also shows in the window list and the task switcher.
 
+Each change of the title still makes the OS redraw the title bar, a few
+milliseconds of CPU, so the title changes at most once a second: spinners and
+clocks step together, and progress that a program prints many times a second
+waits for the next step. Only the fan of a process that uses more than one
+core turns faster. While the window is out of sight (covered by other windows,
+minimized, on another desktop), the title is just the tab's name and nothing
+in it moves.
+
 | Title | When |
 |---|---|
 | `api` | Nothing is going on. |
@@ -235,6 +243,7 @@ long, the OS cuts off the part that matters least.
 |---|---|---|---|
 | Process that keeps the CPU busy | ✓ | ✓ | ✓ |
 | Programs in other tabs | ✓ | ✓ | Not yet: Termi cannot tell yet which program runs in a pane on Windows |
+| Stands still out of sight | ✓ | X11 only: on Wayland `winit` does not say when the window is out of sight | Not yet: `winit` does not say when the window is out of sight |
 
 As for the rest of Termi, the Linux and Windows code has not been tested yet
 (see [Roadmap](#roadmap)).
