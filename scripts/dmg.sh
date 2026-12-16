@@ -1,5 +1,5 @@
 #!/bin/sh
-# Pack target/Termi.app (see scripts/bundle.sh) into target/Termi-<version>.dmg:
+# Pack target/Termi.app (see scripts/bundle.sh) into target/Termi-v<version>.dmg:
 # a disk image with the app and a shortcut to /Applications to drag it onto.
 # macOS only.
 set -eu
@@ -10,7 +10,7 @@ if [ ! -d "$app" ]; then
   exit 1
 fi
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-dmg=target/Termi-$version.dmg
+dmg=target/Termi-v$version.dmg
 stage=target/dmg
 rm -rf "$stage" "$dmg"
 mkdir -p "$stage"

@@ -71,7 +71,7 @@ way:
 
 ### macOS
 
-Download `Termi-<version>.dmg` from the
+Download `Termi-v<version>.dmg` from the
 [releases page](https://github.com/dongri/termi/releases), open it and drag
 Termi to Applications. The build is universal (Apple Silicon and Intel).
 
