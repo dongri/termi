@@ -69,7 +69,7 @@ way:
   turns faster the busier it is: `◐ node 340%`, and `🚨 WANTED` after five
   minutes. Programs in other tabs show how long they have run and how far
   they are, `⠹ build · cargo 1:23 ▰▰▰▱▱ 60%`, then `✓ … done in 2:14`.
-  `title_status = false` turns it off.
+  See [Title bar](#title-bar).
 - **Light and dark themes** that follow the system, optional translucency
   and blur.
 - **Live configuration.** Save the file and the change is applied.
@@ -173,6 +173,78 @@ option_as_meta = false
 Action names are the names shown in the command palette, in lowercase with
 underscores (`split_right`, `go_to_tab_1`).
 
+## Title bar
+
+The window title is the name of the tab shown. While something is going on
+that you may want to know about, Termi adds it after a dash; the rest of the
+time the title is just the tab's name. The OS draws the title, so this costs
+no frames. It also shows in the window list and the task switcher.
+
+| Title | When |
+|---|---|
+| `api` | Nothing is going on. |
+| `api — ◐ node 340%` | `node` keeps the CPU busy. The fan turns faster the more it uses. |
+| `api — 🚨 WANTED node 340% · 5m` | `node` has kept the CPU busy for 5 minutes. |
+| `api — ⠹ build · cargo 1:23` | `cargo` has been running for 1 min 23 s in the tab `build`, which is out of sight. |
+| `api — ⠹ build · cargo 1:23 ▰▰▰▱▱ 60%` | The same, and its progress bar says 60 %. |
+| `api — ✓ build · cargo done in 2:14` | It ended a moment ago, after 2 min 14 s. |
+| `api — ◐ yes 100%  │  ⠹ build · cargo 0:07  +1` | Both, and work in one more tab. |
+
+**The process that keeps the CPU busy**
+
+- It is named once it has used 80 % of a core or more for 5 seconds, so a
+  moment's work never shows. CPU is counted as `top` counts it: 100 % is one
+  core. The name goes once the process has used less than 50 % for
+  10 seconds.
+- The fan (`◐ ◓ ◑ ◒`) turns a quarter turn a second for each core the
+  process uses: from one quarter turn a second to four.
+- After 5 minutes it is `🚨 WANTED`, with how long it has kept the CPU busy
+  (`5m`, `1h05m`).
+- Every process on the machine counts, not only those started in Termi. On
+  macOS Termi asks `ps`, so that processes of the system (the window server,
+  the Spotlight indexer, antivirus) can be named too. Windows keeps its
+  protected system processes to itself.
+- Cost: Termi checks how busy the machine is every 2 seconds, which is
+  cheap. It looks at the processes only while the machine uses at least
+  0.8 of a core. On macOS, looking means running `ps` (about 25 ms of CPU), at
+  most every 10 seconds; once a process stands out, every 2 seconds until it
+  goes. A process can therefore take up to 15 seconds to be named on macOS.
+
+**Programs in other tabs**
+
+- A program running in a tab that is out of sight shows with the tab's
+  name, the program and how long it has run (`m:ss`, then `h:mm:ss`). A tab
+  named after its program shows the name once (`⠹ cargo 1:23`).
+- Progress is read from the line the cursor is on, where programs draw their
+  progress bars: the last percentage (`42%`), else the last count
+  (`45/180`, as in Cargo's `Building [=====>   ] 45/180`). Dates and paths
+  such as `2026/12/16` are not read as counts.
+- When the program ends, `✓ … done in 2:14` shows for 10 seconds, or until
+  you switch to its tab. Nothing shows for a program that ends in the tab
+  you are looking at. Termi cannot yet tell success from failure.
+- Full-screen programs (Vim, `less`, `top`) do not show, nor do programs that
+  have printed nothing for 60 seconds, such as an idle `ssh` or a REPL: they
+  are waiting for you.
+- With work in several tabs, the first is shown (one that has ended comes
+  first), followed by how many more there are (`+1`).
+
+The CPU comes first and other tabs after it, so that when the title is too
+long, the OS cuts off the part that matters least.
+
+| | macOS | Linux | Windows |
+|---|---|---|---|
+| Process that keeps the CPU busy | ✓ | ✓ | ✓ |
+| Programs in other tabs | ✓ | ✓ | Not yet: Termi cannot tell yet which program runs in a pane on Windows |
+
+As for the rest of Termi, the Linux and Windows code has not been tested yet
+(see [Roadmap](#roadmap)).
+
+To keep the title to the tab's name:
+
+```toml
+title_status = false
+```
+
 ## Performance
 
 Measured on 2026-12-14 with a release build (`rustc` 1.100.0) on a MacBook with
@@ -214,6 +286,8 @@ Planned, roughly in order.
 - [x] Rectangular selection and Select All
 - [x] Command-line arguments (`termi -e <command>`, working directory)
 - [x] Reopen the last session's windows, tabs, splits and directories
+- [x] Title bar status: the process that keeps the CPU busy, and work in other
+  tabs
 
 **Platforms**
 
