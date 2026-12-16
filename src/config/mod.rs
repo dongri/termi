@@ -100,8 +100,8 @@ pub fn path() -> Option<PathBuf> {
     Some(platform::config_dir()?.join("termi").join("config.toml"))
 }
 
-/// The settings file a new user starts from: every setting at its default,
-/// with a comment.
+/// The settings file a new user starts from: every setting commented out at
+/// its default, with a comment. A paragraph about the file comes first.
 const EXAMPLE: &str = include_str!("../../config/termi.example.toml");
 
 /// Make sure the settings file exists: without one, write the example. A file
@@ -115,6 +115,67 @@ pub fn create(path: &Path) -> io::Result<()> {
         Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(()),
         Err(err) => Err(err),
     }
+}
+
+/// Every setting of this version at its default, settings added after the
+/// user's file was written included: the example under a paragraph that
+/// tells where changes go. `settings` is the settings file.
+pub fn defaults(settings: Option<&Path>) -> String {
+    let target = match settings {
+        Some(path) => format!("#   {}\n", path.display()),
+        None => String::new(),
+    };
+    // Without the example's own paragraph, which describes the user's file.
+    let body = EXAMPLE.split_once("\n\n").map_or(EXAMPLE, |(_, body)| body);
+    format!(
+        "# Every setting of Termi {} at its default.\n\
+         # This is not your settings file and is never read. To change a\n\
+         # setting, copy its line into\n\
+         {target}\
+         # and remove the \"#\" in front of it there.\n\n\
+         {body}",
+        env!("CARGO_PKG_VERSION"),
+    )
+}
+
+/// Where "Open default config" writes [`defaults`]: with what Termi keeps
+/// between runs, not next to the settings file.
+pub fn defaults_path() -> Option<PathBuf> {
+    Some(
+        platform::state_dir()?
+            .join("termi")
+            .join("default-config.toml"),
+    )
+}
+
+/// Write [`defaults`] to `path`, read-only, so that an editor objects before
+/// changes go into a file that is never read.
+pub fn write_defaults(path: &Path, settings: Option<&Path>) -> io::Result<()> {
+    if let Some(directory) = path.parent() {
+        fs::create_dir_all(directory)?;
+    }
+    // The copy from last time is read-only.
+    match fs::metadata(path) {
+        Ok(metadata) => fs::set_permissions(path, read_only(metadata.permissions(), false))?,
+        Err(err) if err.kind() == ErrorKind::NotFound => (),
+        Err(err) => return Err(err),
+    }
+    fs::write(path, defaults(settings))?;
+    let permissions = fs::metadata(path)?.permissions();
+    fs::set_permissions(path, read_only(permissions, true))
+}
+
+fn read_only(mut permissions: fs::Permissions, read_only: bool) -> fs::Permissions {
+    // On Unix `set_readonly(false)` would let everyone write.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        permissions.set_mode(if read_only { 0o444 } else { 0o644 });
+    }
+    #[cfg(not(unix))]
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(read_only);
+    permissions
 }
 
 /// Settings read from the file, and what was wrong with it. Every problem
@@ -165,6 +226,7 @@ pub fn parse(text: &str) -> Result<Loaded, String> {
     })?;
     let mut reader = Reader {
         table: &mut table,
+        settings: Vec::new(),
         problems: Vec::new(),
     };
     let defaults = Config::default();
@@ -227,15 +289,24 @@ pub fn parse(text: &str) -> Result<Loaded, String> {
     let Reader {
         table,
         mut problems,
+        ..
     } = reader;
     // Whatever is left was not asked for above.
-    problems.extend(table.keys().map(|key| format!("unknown setting `{key}`")));
+    problems.extend(table.keys().map(|key| {
+        if Binding::parse(key, "none").is_ok() {
+            format!("unknown setting `{key}`: key bindings go under [keybinds]")
+        } else {
+            format!("unknown setting `{key}`")
+        }
+    }));
     Ok(Loaded { config, problems })
 }
 
 /// Takes settings out of the table, noting the ones that cannot be used.
 struct Reader<'a> {
     table: &'a mut Table,
+    /// The names of the settings asked for so far.
+    settings: Vec<&'static str>,
     problems: Vec<String>,
 }
 
@@ -244,8 +315,13 @@ impl Reader<'_> {
         self.problems.push(format!("{key}: expected {expected}"));
     }
 
-    fn string(&mut self, key: &str) -> Option<String> {
-        match self.table.remove(key)? {
+    fn take(&mut self, key: &'static str) -> Option<Value> {
+        self.settings.push(key);
+        self.table.remove(key)
+    }
+
+    fn string(&mut self, key: &'static str) -> Option<String> {
+        match self.take(key)? {
             Value::String(text) => Some(text),
             _ => {
                 self.problem(key, "text in quotes");
@@ -254,8 +330,8 @@ impl Reader<'_> {
         }
     }
 
-    fn boolean(&mut self, key: &str) -> Option<bool> {
-        match self.table.remove(key)? {
+    fn boolean(&mut self, key: &'static str) -> Option<bool> {
+        match self.take(key)? {
             Value::Boolean(value) => Some(value),
             _ => {
                 self.problem(key, "true or false");
@@ -264,8 +340,8 @@ impl Reader<'_> {
         }
     }
 
-    fn number(&mut self, key: &str, (min, max): (f32, f32)) -> Option<f32> {
-        let number = match self.table.remove(key)? {
+    fn number(&mut self, key: &'static str, (min, max): (f32, f32)) -> Option<f32> {
+        let number = match self.take(key)? {
             Value::Integer(value) => Some(value as f32),
             Value::Float(value) => Some(value as f32),
             _ => None,
@@ -278,7 +354,7 @@ impl Reader<'_> {
     }
 
     fn scrollback(&mut self) -> Option<usize> {
-        let lines = match self.table.remove("scrollback")? {
+        let lines = match self.take("scrollback")? {
             Value::Integer(lines) if (0..=MAX_SCROLLBACK).contains(&lines) => {
                 usize::try_from(lines).ok()
             }
@@ -293,8 +369,8 @@ impl Reader<'_> {
         lines
     }
 
-    fn choice<T: Copy>(&mut self, key: &str, choices: &[(&str, T)]) -> Option<T> {
-        let value = self.table.remove(key)?;
+    fn choice<T: Copy>(&mut self, key: &'static str, choices: &[(&str, T)]) -> Option<T> {
+        let value = self.take(key)?;
         let chosen = value
             .as_str()
             .and_then(|name| choices.iter().find(|(choice, _)| *choice == name))
@@ -320,6 +396,12 @@ impl Reader<'_> {
         };
         let mut bindings = Vec::new();
         for (keys, action) in entries {
+            if self.settings.contains(&keys.as_str()) {
+                self.problems.push(format!(
+                    "keybinds: `{keys}` is a setting: write it above [keybinds]"
+                ));
+                continue;
+            }
             let parsed = action
                 .as_str()
                 .ok_or_else(|| "expected an action name in quotes".to_owned())
@@ -351,11 +433,97 @@ mod tests {
         assert!(loaded.problems.is_empty());
     }
 
+    /// `text` with the settings in it turned on: `# name = value` lines lose
+    /// their `# `. The key bindings, which are examples, stay off.
+    fn turned_on(text: &str) -> String {
+        let is_setting = |line: &str| {
+            line.split_once(" = ").is_some_and(|(name, _)| {
+                !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+            })
+        };
+        text.lines()
+            .map(|line| match line.strip_prefix("# ") {
+                Some(setting) if is_setting(setting) => setting,
+                _ => line,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     #[test]
-    fn the_example_file_is_valid_and_spells_out_the_defaults() {
+    fn the_example_file_changes_nothing_and_spells_out_the_defaults() {
         let loaded = parsed(EXAMPLE);
         assert_eq!(loaded.problems, Vec::<String>::new());
         assert_eq!(loaded.config, Config::default());
+
+        let on = turned_on(EXAMPLE);
+        let settings = on.lines().count() - on.lines().filter(|l| l.starts_with('#')).count();
+        assert!(settings > 15, "{settings} settings turned on");
+        let loaded = parsed(&on);
+        assert_eq!(loaded.problems, Vec::<String>::new());
+        assert_eq!(loaded.config, Config::default());
+    }
+
+    #[test]
+    fn the_defaults_page_says_where_changes_go() {
+        let settings = Path::new("/home/me/.config/termi/config.toml");
+        let page = defaults(Some(settings));
+        assert!(page.starts_with(&format!(
+            "# Every setting of Termi {} at its default.\n",
+            env!("CARGO_PKG_VERSION")
+        )));
+        assert!(page.contains("\n#   /home/me/.config/termi/config.toml\n# and remove"));
+        // The paragraph about the user's file is left out, the settings not.
+        assert!(!page.contains("# Termi settings"));
+        assert!(page.ends_with(EXAMPLE.split_once("\n\n").unwrap().1));
+        let loaded = parsed(&turned_on(&page));
+        assert_eq!(loaded.problems, Vec::<String>::new());
+        assert_eq!(loaded.config, Config::default());
+
+        assert!(!defaults(None).contains("#   "));
+    }
+
+    #[test]
+    fn the_defaults_page_is_written_read_only_and_again_over_itself() {
+        let directory =
+            std::env::temp_dir().join(format!("termi-test-defaults-{}", std::process::id()));
+        let path = directory.join("termi").join("default-config.toml");
+        for _ in 0..2 {
+            write_defaults(&path, None).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), defaults(None));
+            assert!(fs::metadata(&path).unwrap().permissions().readonly());
+        }
+        fs::set_permissions(
+            &path,
+            read_only(fs::metadata(&path).unwrap().permissions(), false),
+        )
+        .unwrap();
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn a_setting_on_the_wrong_side_of_keybinds_is_pointed_out() {
+        let loaded = parsed(
+            r#"
+            "cmd+shift+k" = "clear_scrollback"
+
+            [keybinds]
+            "cmd+d" = "none"
+            title_status = false
+            "#,
+        );
+        assert!(loaded.config.title_status);
+        assert_eq!(
+            loaded.config.keybinds,
+            [Binding::parse("cmd+d", "none").unwrap()]
+        );
+        assert_eq!(
+            loaded.problems,
+            [
+                "keybinds: `title_status` is a setting: write it above [keybinds]",
+                "unknown setting `cmd+shift+k`: key bindings go under [keybinds]",
+            ]
+        );
     }
 
     #[test]

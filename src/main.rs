@@ -41,6 +41,10 @@ fn main() -> ExitCode {
             println!("termi {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
+        Err(Exit::DefaultConfig) => {
+            print!("{}", config::defaults(config::path().as_deref()));
+            return ExitCode::SUCCESS;
+        }
         Err(Exit::Usage(problem)) => {
             eprintln!("termi: {problem}\n\n{}", cli::USAGE);
             return ExitCode::from(2);

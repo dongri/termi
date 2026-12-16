@@ -1,55 +1,62 @@
 # Termi settings
 # Location: macOS / Linux  ~/.config/termi/config.toml
 #           Windows        %APPDATA%\termi\config.toml
-# Every setting is optional; a missing one takes its default.
+# Every setting is optional and is shown below, commented out, at its default.
+# To change one, remove the "#" in front of it and edit the value.
 # Changes are applied as soon as the file is saved.
+# Settings that later versions add are not written into this file: "Open
+# default config" in the command palette shows every setting of the version
+# you run.
 
 # Font (empty means the OS default)
-font = ""
-font_size = 14
-line_height = 1.2
+# font = ""
+# font_size = 14
+# line_height = 1.2
 
 # Theme: "auto" (follows the OS light/dark setting) / "termi-dark" / "termi-light"
-theme = "auto"
+# theme = "auto"
 
 # Background opacity (0.0 to 1.0)
-opacity = 1.0
+# opacity = 1.0
 # Blur what shows through a translucent window (macOS and KDE Wayland)
-blur = true
+# blur = true
 
 # Space between the pane edge and the text (px)
-padding = 12
+# padding = 12
 
 # Cursor: "block" / "bar" / "underline"
-cursor_style = "block"
-cursor_blink = true
+# cursor_style = "block"
+# cursor_blink = true
 
 # Shell to run (empty means the OS default, e.g. "/bin/zsh", "pwsh.exe")
-shell = ""
+# shell = ""
 
 # Number of scrollback lines
-scrollback = 10000
+# scrollback = 10000
 
 # Copy as soon as text is selected
-copy_on_select = false
+# copy_on_select = false
 
 # macOS: treat the Option key as Meta (Alt)
-option_as_meta = false
+# option_as_meta = false
 
 # Reopen the windows of the last run at startup: their size and position,
 # tabs (with the names you gave them), split panes and each pane's directory.
 # Programs that were running and the text on screen are not restored.
 # Kept in ~/.local/state/termi/session.toml (%LOCALAPPDATA% on Windows).
-restore_session = true
+# Added in 0.1.4.
+# restore_session = true
 
 # Tell in the window title which process keeps the CPU busy (when one uses
 # most of a core for a while), and how the programs in other tabs are doing:
 # how long they have run, how far they are, and when they finish.
-title_status = true
+# Added in 0.1.4.
+# title_status = true
 
-# Add, override or disable key bindings
+# Add, override or disable key bindings: remove the "#" in front of
+# [keybinds] and of each binding you write below it.
 # Format: "key combination" = "action name"
 # Use "none" to disable a binding
-[keybinds]
+# [keybinds]
 # "cmd+shift+k" = "clear_scrollback"
 # "ctrl+shift+d" = "none"

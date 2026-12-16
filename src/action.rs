@@ -44,6 +44,8 @@ pub enum Action {
     ClearScrollback,
     /// Open the settings file in an editor, creating it first if there is none.
     OpenConfig,
+    /// Open every setting of this version at its default in an editor.
+    OpenDefaultConfig,
     /// Close every window and end the app, asking first if programs are
     /// running.
     Quit,
@@ -81,6 +83,7 @@ pub const COMMANDS: &[(&str, Action)] = &[
     ("Scroll page up", Action::ScrollPageUp),
     ("Scroll page down", Action::ScrollPageDown),
     ("Open config file", Action::OpenConfig),
+    ("Open default config", Action::OpenDefaultConfig),
     ("Quit", Action::Quit),
     ("Go to tab 1", Action::SelectTab(0)),
     ("Go to tab 2", Action::SelectTab(1)),
@@ -140,6 +143,10 @@ mod tests {
             Some(Action::ClearScrollback)
         );
         assert_eq!(Action::named("open_config_file"), Some(Action::OpenConfig));
+        assert_eq!(
+            Action::named("open_default_config"),
+            Some(Action::OpenDefaultConfig)
+        );
         assert_eq!(Action::named("select_all"), Some(Action::SelectAll));
         assert_eq!(Action::named("quit"), Some(Action::Quit));
         assert_eq!(

@@ -115,6 +115,8 @@ pub enum Request {
     NewWindow,
     /// Open the settings file in an editor.
     OpenConfig,
+    /// Open every setting at its default in an editor.
+    OpenDefaultConfig,
     /// Quit, once it is known that no program is running anywhere, or the
     /// user said to anyway.
     Quit,
@@ -1565,6 +1567,7 @@ impl Window {
             Action::LastTab => self.select_tab(self.tabs.len() - 1),
             Action::NewWindow => self.request = Some(Request::NewWindow),
             Action::OpenConfig => self.request = Some(Request::OpenConfig),
+            Action::OpenDefaultConfig => self.request = Some(Request::OpenDefaultConfig),
             Action::Quit => self.request = Some(Request::Quit),
             Action::ClearScrollback => {
                 if let Some(pane) = self.tab().focused() {

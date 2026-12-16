@@ -300,20 +300,42 @@ impl App {
                     .with_context(|| format!("cannot create {}", path.display()))?;
                 Ok(path)
             });
-        match created {
+        if created.is_ok()
+            && let Some(watcher) = &mut self.config_watcher
+        {
+            watcher.rearm();
+        }
+        self.open_in_editor(id, created);
+    }
+
+    /// Open every setting of this version at its default in an editor,
+    /// written anew so that settings added since the user's file was made
+    /// show too. `id` is the window the user asked in.
+    fn open_default_config(&mut self, id: WindowId) {
+        let written = config::defaults_path()
+            .context("this system has no place for the default settings")
+            .and_then(|path| {
+                config::write_defaults(&path, self.config_path.as_deref())
+                    .with_context(|| format!("cannot write {}", path.display()))?;
+                Ok(path)
+            });
+        self.open_in_editor(id, written);
+    }
+
+    /// Open `file` in the editor the OS uses for text, or tell in window `id`
+    /// why there is no file.
+    fn open_in_editor(&mut self, id: WindowId, file: Result<PathBuf>) {
+        match file {
             Ok(path) => {
-                if let Some(watcher) = &mut self.config_watcher {
-                    watcher.rearm();
-                }
                 // Starting the editor can take a moment.
-                let opener = thread::Builder::new().name("open config".to_owned());
+                let opener = thread::Builder::new().name("open in editor".to_owned());
                 let opened = opener.spawn(move || {
                     if let Err(err) = platform::open_text_file(&path) {
                         log::warn!("cannot open {}: {err}", path.display());
                     }
                 });
                 if let Err(err) = opened {
-                    log::warn!("cannot open the settings file: {err}");
+                    log::warn!("cannot open the editor: {err}");
                 }
             }
             Err(err) => {
@@ -335,6 +357,7 @@ impl App {
                 }
             }
             Some(Request::OpenConfig) => self.open_config(id),
+            Some(Request::OpenDefaultConfig) => self.open_default_config(id),
             Some(Request::Quit) => {
                 let programs: Vec<String> = self
                     .windows

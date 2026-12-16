@@ -169,7 +169,12 @@ option_as_meta = false
 "cmd+d" = "none"          # remove a default binding
 ```
 
-[`config/termi.example.toml`](config/termi.example.toml) lists every option.
+The file that `Cmd+,` creates lists every setting, commented out at its
+default ([`config/termi.example.toml`](config/termi.example.toml)): remove the
+`#` in front of one to change it. Termi never writes to the file after that,
+so settings that later versions add do not appear in it. To see every setting
+of the version you run, choose **Open default config** in the command palette
+(on macOS also **Termi → Default Settings**) or run `termi --default-config`.
 Action names are the names shown in the command palette, in lowercase with
 underscores (`split_right`, `go_to_tab_1`).
 

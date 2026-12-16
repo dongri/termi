@@ -12,6 +12,8 @@ Options:
                           pane. Everything after it is passed to the command.
   -d, --working-directory <directory>
                           Start the first pane in this directory.
+      --default-config    Show every setting at its default, settings added
+                          since your config file was made included.
   -h, --help              Show this help.
   -V, --version           Show the version.";
 
@@ -36,6 +38,7 @@ pub struct Args {
 pub enum Exit {
     Help,
     Version,
+    DefaultConfig,
     /// Something is wrong with the arguments.
     Usage(String),
 }
@@ -54,6 +57,7 @@ impl Args {
             match name {
                 "-h" | "--help" => return Err(Exit::Help),
                 "-V" | "--version" => return Err(Exit::Version),
+                "--default-config" => return Err(Exit::DefaultConfig),
                 "-e" | "--command" => {
                     let program = match inline {
                         Some(program) => program,
@@ -156,9 +160,13 @@ mod tests {
     }
 
     #[test]
-    fn help_and_version_win() {
+    fn help_version_and_the_default_config_win() {
         assert_eq!(parse(&["-d", "/tmp", "--help"]), Err(Exit::Help));
         assert_eq!(parse(&["-V"]), Err(Exit::Version));
+        assert_eq!(
+            parse(&["-d", "/tmp", "--default-config"]),
+            Err(Exit::DefaultConfig)
+        );
     }
 
     #[test]

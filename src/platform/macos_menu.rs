@@ -109,6 +109,7 @@ impl Menu {
             );
             menu.separator();
             menu.action("Settings…", Action::OpenConfig);
+            menu.action("Default Settings", Action::OpenDefaultConfig);
             menu.separator();
             let services = menu.submenu("Services", |_| {});
             app.setServicesMenu(Some(&services));

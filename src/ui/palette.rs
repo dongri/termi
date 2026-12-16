@@ -254,6 +254,7 @@ mod tests {
                 | Action::Search
                 | Action::ClearScrollback
                 | Action::OpenConfig
+                | Action::OpenDefaultConfig
                 | Action::Quit => (),
                 Action::CommandPalette => panic!("the palette does not list itself"),
             }
