@@ -40,9 +40,10 @@ use crate::render::{
     Presented, Renderer, SearchBarScene, TabBarScene, ToastScene,
 };
 use crate::session::{PaneState, TabState, WindowState};
+use crate::status::{self, Hog, Work, WorkState};
 use crate::tab::{
-    self, DEFAULT_TITLE, LOADER_DOTS, RepoCache, TAB_BAR_HEIGHT, TAB_BAR_LEADING, Tab, TabBar,
-    TabBarMetrics, TabHit, TabItem,
+    self, DEFAULT_TITLE, Finished, Job, LOADER_DOTS, RepoCache, TAB_BAR_HEIGHT, TAB_BAR_LEADING,
+    Tab, TabBar, TabBarMetrics, TabHit, TabItem,
 };
 use crate::term_bridge::EventProxy;
 use crate::theme::{self, Theme};
@@ -263,6 +264,12 @@ pub struct Window {
     scroll_drag: Option<ScrollDrag>,
     /// Title last given to the OS for the window.
     window_title: String,
+    /// The process that keeps the CPU busy, as the app last heard.
+    hog: Option<Hog>,
+    /// Where the animations in the title are.
+    title_frames: status::Frames,
+    /// When the title moves on next. `None` while nothing in it moves.
+    title_deadline: Option<Instant>,
     /// Pointer shape last set, to avoid redundant calls on every mouse move.
     cursor_icon: CursorIcon,
     /// Fraction of a line left over from smooth (trackpad) scrolling.
@@ -385,6 +392,9 @@ impl Window {
             scroll_hover: None,
             scroll_drag: None,
             window_title: DEFAULT_TITLE.to_owned(),
+            hog: None,
+            title_frames: status::Frames::default(),
+            title_deadline: None,
             cursor_icon: CursorIcon::Default,
             scroll_remainder: 0.0,
         };
@@ -594,6 +604,14 @@ impl Window {
         }
         if blur_behind(config) != blur_behind(&old) {
             self.winit.set_blur(blur_behind(config));
+        }
+        if config.title_status != old.title_status {
+            // What was seen while it was off is not known.
+            for tab in &mut self.tabs {
+                tab.job = None;
+                tab.finished = None;
+            }
+            self.refresh_titles();
         }
         if config.scrollback != old.scrollback {
             self.tabs
@@ -1185,6 +1203,20 @@ impl Window {
             // A loader timed out between frames: draw the title in its place.
             self.loader_phase = 0;
             self.winit.request_redraw();
+        }
+
+        if self.title_moves(now) {
+            let mut deadline = *self.title_deadline.get_or_insert(now + status::TICK);
+            if now >= deadline {
+                self.title_frames.advance(status::TICK, self.hog.as_ref());
+                self.update_window_title(now);
+                deadline = now + status::TICK;
+                self.title_deadline = Some(deadline);
+            }
+            next = Some(next.map_or(deadline, |next| next.min(deadline)));
+        } else if self.title_deadline.take().is_some() {
+            // What the title told is over.
+            self.update_window_title(now);
         }
 
         if self.focused && self.cursor_blinks && self.preedit.is_none() {
@@ -1849,7 +1881,10 @@ impl Window {
         self.scroll_drag = None;
         self.scroll_hover = None;
         self.close_menu();
-        self.tab_mut().activity = false;
+        let tab = self.tab_mut();
+        tab.activity = false;
+        // Whatever ended there is in sight now.
+        tab.finished = None;
         self.on_focus_changed();
         // The window may have been resized since the tab was last shown.
         self.relayout();
@@ -1875,11 +1910,128 @@ impl Window {
         if changed {
             self.winit.request_redraw();
         }
-        // What the OS calls the window (window list, task switcher).
-        let title = self.tabs[self.active].full_title();
+        let now = Instant::now();
+        self.track_jobs(now);
+        self.update_window_title(now);
+    }
+
+    /// Notice the programs the tabs' shells start and end, and how far those
+    /// out of sight say they are.
+    fn track_jobs(&mut self, now: Instant) {
+        if !self.config.title_status {
+            return;
+        }
+        for (index, tab) in self.tabs.iter_mut().enumerate() {
+            let shown = index == self.active;
+            let (program, progress, full_screen) = match tab.focused() {
+                Some(pane) => {
+                    let program = pane
+                        .foreground()
+                        .filter(|foreground| !foreground.is_shell)
+                        .and_then(|foreground| foreground.name);
+                    let progress = (!shown && program.is_some())
+                        .then(|| status::progress(&pane.cursor_line()))
+                        .flatten();
+                    (program, progress, pane.full_screen())
+                }
+                None => (None, None, false),
+            };
+            if tab.job.as_ref().map(|job| &job.program) != program.as_ref() {
+                if let Some(job) = tab.job.take()
+                    && !shown
+                {
+                    tab.finished = Some(Finished {
+                        program: job.program,
+                        took: now.duration_since(job.started),
+                        until: now + status::FINISHED_FOR,
+                    });
+                }
+                if program.is_some() {
+                    tab.finished = None;
+                }
+                tab.job = program.map(|program| Job {
+                    program,
+                    started: now,
+                    progress: None,
+                    full_screen: false,
+                });
+            }
+            if let Some(job) = &mut tab.job {
+                job.progress = progress;
+                job.full_screen = full_screen;
+            }
+        }
+    }
+
+    /// What goes on in the tabs out of sight that is worth telling: programs
+    /// that ended a moment ago, and programs at work.
+    fn background_work(&self, now: Instant) -> Vec<Work<'_>> {
+        if !self.config.title_status {
+            return Vec::new();
+        }
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter(|&(index, _)| index != self.active)
+            .filter_map(|(_, tab)| {
+                if let Some(finished) = tab
+                    .finished
+                    .as_ref()
+                    .filter(|finished| now < finished.until)
+                {
+                    return Some(Work {
+                        tab: &tab.title,
+                        program: &finished.program,
+                        state: WorkState::Finished {
+                            took: finished.took,
+                        },
+                    });
+                }
+                let job = tab.job.as_ref().filter(|job| !job.full_screen)?;
+                // A program printing nothing for long waits for the user.
+                let at_work = job.progress.is_some()
+                    || tab
+                        .last_output
+                        .is_some_and(|at| now.duration_since(at) < status::QUIET_FOR);
+                at_work.then(|| Work {
+                    tab: &tab.title,
+                    program: &job.program,
+                    state: WorkState::Running {
+                        elapsed: now.duration_since(job.started),
+                        progress: job.progress,
+                    },
+                })
+            })
+            .collect()
+    }
+
+    /// The title tells something that changes by itself: a turning fan, a
+    /// clock, a notice that runs out.
+    fn title_moves(&self, now: Instant) -> bool {
+        self.config.title_status && (self.hog.is_some() || !self.background_work(now).is_empty())
+    }
+
+    /// Give the OS the window's title (it shows in the title bar, the window
+    /// list and the task switcher): the tab shown, then what the status tells.
+    fn update_window_title(&mut self, now: Instant) {
+        let name = self.tabs[self.active].full_title();
+        let title = if self.config.title_status {
+            let work = self.background_work(now);
+            status::title(&name, self.hog.as_ref(), &work, self.title_frames, now)
+        } else {
+            name
+        };
         if title != self.window_title {
             self.winit.set_title(&title);
             self.window_title = title;
+        }
+    }
+
+    /// The app heard which process keeps the CPU busy, if any.
+    pub fn set_hog(&mut self, hog: Option<Hog>) {
+        if hog != self.hog {
+            self.hog = hog;
+            self.update_window_title(Instant::now());
         }
     }
 
@@ -1889,8 +2041,10 @@ impl Window {
         let Some(index) = self.tab_of(pane) else {
             return;
         };
+        let now = Instant::now();
+        self.tabs[index].last_output = Some(now);
         if let Some(pane) = self.tabs[index].panes.get_mut(&pane) {
-            pane.note_output(Instant::now());
+            pane.note_output(now);
         }
         if index == self.active {
             self.winit.request_redraw();

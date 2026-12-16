@@ -42,6 +42,11 @@ option_as_meta = false
 # Kept in ~/.local/state/termi/session.toml (%LOCALAPPDATA% on Windows).
 restore_session = true
 
+# Tell in the window title which process keeps the CPU busy (when one uses
+# most of a core for a while), and how the programs in other tabs are doing:
+# how long they have run, how far they are, and when they finish.
+title_status = true
+
 # Add, override or disable key bindings
 # Format: "key combination" = "action name"
 # Use "none" to disable a binding

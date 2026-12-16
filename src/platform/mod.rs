@@ -1,5 +1,6 @@
 //! OS-specific defaults. Keep every `cfg(target_os)` branch in this module.
 
+mod cpu;
 #[cfg(target_os = "macos")]
 mod macos_menu;
 
@@ -14,6 +15,7 @@ use crate::action::Action;
 use crate::app::UserEvent;
 use crate::pane::tree::Direction;
 
+pub use cpu::{CpuMeter, ProcessLoad};
 #[cfg(target_os = "macos")]
 pub use macos_menu::Menu;
 

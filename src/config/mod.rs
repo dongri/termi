@@ -64,6 +64,9 @@ pub struct Config {
     pub option_as_meta: bool,
     /// Open the windows, tabs and panes of the last run again at startup.
     pub restore_session: bool,
+    /// Tell in the window title which process keeps the CPU busy, and how the
+    /// programs in the tabs out of sight are doing.
+    pub title_status: bool,
     /// Changes to the built-in key bindings, in the order they are applied.
     pub keybinds: Vec<Binding>,
 }
@@ -85,6 +88,7 @@ impl Default for Config {
             copy_on_select: false,
             option_as_meta: false,
             restore_session: true,
+            title_status: true,
             keybinds: Vec::new(),
         }
     }
@@ -213,6 +217,9 @@ pub fn parse(text: &str) -> Result<Loaded, String> {
         restore_session: reader
             .boolean("restore_session")
             .unwrap_or(defaults.restore_session),
+        title_status: reader
+            .boolean("title_status")
+            .unwrap_or(defaults.title_status),
         keybinds: Vec::new(),
     };
     config.keybinds = reader.keybinds();

@@ -64,6 +64,12 @@ way:
   directory, also after a restart for a macOS update. Programs that were
   running and the text on screen are not restored; `restore_session = false`
   turns it off.
+- **A title bar that tells what is going on.** When a process keeps a core
+  busy for a while (the fans spin up), the title names it with a fan that
+  turns faster the busier it is: `◐ node 340%`, and `🚨 WANTED` after five
+  minutes. Programs in other tabs show how long they have run and how far
+  they are, `⠹ build · cargo 1:23 ▰▰▰▱▱ 60%`, then `✓ … done in 2:14`.
+  `title_status = false` turns it off.
 - **Light and dark themes** that follow the system, optional translucency
   and blur.
 - **Live configuration.** Save the file and the change is applied.

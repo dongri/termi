@@ -21,6 +21,7 @@ use crate::pane::PaneId;
 use crate::platform::{self, Menu};
 use crate::render::Fonts;
 use crate::session::{self, Session, WindowState};
+use crate::status::{CpuWatch, Hog};
 use crate::ui::toast;
 use crate::window::{Opening, Request, Window};
 
@@ -38,6 +39,8 @@ pub enum UserEvent {
     Term(WindowId, PaneId, TermEvent),
     /// An action chosen in the menu bar, for the focused window.
     Menu(Action),
+    /// The process that keeps the CPU busy changed, or what it uses did.
+    Cpu(Option<Hog>),
 }
 
 pub struct App {
@@ -57,6 +60,10 @@ pub struct App {
     fonts: Option<JoinHandle<Fonts>>,
     /// The menu bar, on an OS that has one.
     menu: Option<Menu>,
+    /// Watches the CPU while the window titles tell about it.
+    cpu_watch: Option<CpuWatch>,
+    /// The process that keeps the CPU busy, for the windows to tell.
+    hog: Option<Hog>,
     /// What the command line asked of the first window, until it opens.
     start: Option<cli::Args>,
     /// Where the windows are kept between runs, if the OS has a place for it.
@@ -90,6 +97,8 @@ impl App {
             started,
             fonts,
             menu: None,
+            cpu_watch: None,
+            hog: None,
             start: Some(start),
             session_path: session::path(),
             failure: None,
@@ -144,7 +153,8 @@ impl App {
         };
         let fonts_ready = self.started.elapsed();
         let started = Instant::now();
-        let window = Window::new(event_loop, self.proxy.clone(), &self.config, fonts, opening)?;
+        let mut window = Window::new(event_loop, self.proxy.clone(), &self.config, fonts, opening)?;
+        window.set_hog(self.hog.clone());
         if self.windows.is_empty() {
             log::debug!(
                 "window ready {:?} after launch (fonts at {fonts_ready:?})",
@@ -219,6 +229,26 @@ impl App {
         }
     }
 
+    /// Watch the CPU while the window titles are to tell about it, and only
+    /// then.
+    fn watch_cpu(&mut self) {
+        match (self.config.title_status, &self.cpu_watch) {
+            (true, None) => self.cpu_watch = CpuWatch::start(self.proxy.clone()),
+            (false, Some(_)) => {
+                self.cpu_watch = None;
+                self.set_hog(None);
+            }
+            _ => (),
+        }
+    }
+
+    fn set_hog(&mut self, hog: Option<Hog>) {
+        for window in self.windows.values_mut() {
+            window.set_hog(hog.clone());
+        }
+        self.hog = hog;
+    }
+
     /// Tell the user what is wrong with the settings, in every window.
     fn report_config_problems(&mut self, mut problems: Vec<String>) {
         for problem in &problems {
@@ -253,6 +283,7 @@ impl App {
             if keybinds_changed {
                 self.install_menu();
             }
+            self.watch_cpu();
         }
         self.report_config_problems(loaded.problems);
     }
@@ -377,6 +408,7 @@ impl ApplicationHandler<UserEvent> for App {
         let problems = std::mem::take(&mut self.config_problems);
         self.report_config_problems(problems);
         self.watch_config();
+        self.watch_cpu();
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
@@ -406,6 +438,9 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 self.serve_window(event_loop, id);
             }
+            // A watch stopped a moment ago may still have had something to say.
+            UserEvent::Cpu(hog) if self.cpu_watch.is_some() => self.set_hog(hog),
+            UserEvent::Cpu(_) => (),
         }
     }
 

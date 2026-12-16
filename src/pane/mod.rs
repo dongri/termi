@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use alacritty_terminal::event::{Notify, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{Msg, Notifier};
 use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::{Column, Point};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{self, MIN_COLUMNS, MIN_SCREEN_LINES, Term, TermMode};
 use alacritty_terminal::vte::ansi::{ClearMode, CursorShape, CursorStyle, Handler};
@@ -253,6 +254,20 @@ impl Pane {
     /// Forget the lines that scrolled off the top.
     pub fn clear_scrollback(&self) {
         self.term.lock().clear_screen(ClearMode::Saved);
+    }
+
+    /// The text of the line the cursor is on, where programs draw their
+    /// progress bars.
+    pub fn cursor_line(&self) -> String {
+        let term = self.term.lock();
+        let line = term.grid().cursor.point.line;
+        let last = Column(term.columns().saturating_sub(1));
+        term.bounds_to_string(Point::new(line, Column(0)), Point::new(line, last))
+    }
+
+    /// A full-screen program (an editor, a pager, `top`) is showing.
+    pub fn full_screen(&self) -> bool {
+        self.term.lock().mode().contains(TermMode::ALT_SCREEN)
     }
 
     /// The program in the foreground (the shell, or what it is running), if the

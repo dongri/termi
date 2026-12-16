@@ -9,6 +9,7 @@ mod pane;
 mod platform;
 mod render;
 mod session;
+mod status;
 mod tab;
 mod term_bridge;
 mod theme;

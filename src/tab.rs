@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -74,6 +74,36 @@ pub struct Tab {
     pub custom_title: Option<String>,
     /// Something was printed while the tab was in the background.
     pub activity: bool,
+    /// When something was last printed in the tab.
+    pub last_output: Option<Instant>,
+    /// The program the focused pane's shell is running.
+    pub job: Option<Job>,
+    /// The program that ended while the tab was out of sight, while that is
+    /// worth telling.
+    pub finished: Option<Finished>,
+}
+
+/// A program a tab's shell is running.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Job {
+    pub program: String,
+    /// When it was first seen running.
+    pub started: Instant,
+    /// How far it says it is, from 0 to 1, while the tab is out of sight.
+    pub progress: Option<f32>,
+    /// It takes the whole screen, like an editor: something to use rather
+    /// than work to wait for.
+    pub full_screen: bool,
+}
+
+/// A program that ended while its tab was out of sight.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Finished {
+    pub program: String,
+    /// How long it ran, as far as was seen.
+    pub took: Duration,
+    /// When to stop telling.
+    pub until: Instant,
 }
 
 impl Tab {
@@ -91,6 +121,9 @@ impl Tab {
             detail: None,
             custom_title: None,
             activity: false,
+            last_output: None,
+            job: None,
+            finished: None,
         }
     }
 
