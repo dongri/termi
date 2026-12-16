@@ -3,7 +3,9 @@ name: Release
 # Builds Termi.app for Apple Silicon and Intel, signs it with a Developer ID
 # certificate, has Apple notarize it and packs it into a .dmg.
 # Pushing a tag such as v0.1.0 also publishes a GitHub release with the .dmg
-# attached. A manual run only uploads the .dmg as a workflow artifact.
+# attached, and points the cask in dongri/homebrew-tap at it, so that
+# `brew install --cask dongri/tap/termi` installs that release. A manual run
+# only uploads the .dmg as a workflow artifact.
 #
 # Repository secrets:
 #   APPLE_CERTIFICATE_BASE64     the "Developer ID Application" certificate and
@@ -12,6 +14,9 @@ name: Release
 #   APPLE_ID                     the Apple ID that submits for notarization
 #   APPLE_APP_SPECIFIC_PASSWORD  an app-specific password of that Apple ID
 #   APPLE_TEAM_ID                the team the certificate belongs to
+#   HOMEBREW_TAP_TOKEN           a token that may push to dongri/homebrew-tap
+#                                (the workflow's own token only reaches this
+#                                repository)
 on:
   push:
     tags: ["v*"]
@@ -126,3 +131,35 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" target/Termi-*.dmg target/SHA256SUMS.txt \
             --generate-notes --title "Termi $GITHUB_REF_NAME"
+      - name: Update the Homebrew cask
+        if: github.ref_type == 'tag'
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "::error::the HOMEBREW_TAP_TOKEN secret is not set, so the cask still points at the previous release"
+            exit 1
+          fi
+          version=${GITHUB_REF_NAME#v}
+          sha256=$(awk '{ print $1; exit }' target/SHA256SUMS.txt)
+          tap=$RUNNER_TEMP/homebrew-tap
+          git clone --depth 1 \
+            "https://x-access-token:$HOMEBREW_TAP_TOKEN@github.com/dongri/homebrew-tap.git" "$tap"
+          cd "$tap"
+          # Only the version and the checksum change from release to release;
+          # the rest of the cask is kept in the tap and edited there.
+          cask=Casks/termi.rb
+          sed -i '' \
+            -e "s/^  version \".*\"$/  version \"$version\"/" \
+            -e "s/^  sha256 \".*\"$/  sha256 \"$sha256\"/" \
+            "$cask"
+          grep -qx "  version \"$version\"" "$cask"
+          grep -qx "  sha256 \"$sha256\"" "$cask"
+          if git diff --quiet; then
+            echo "$cask already points at $GITHUB_REF_NAME"
+            exit 0
+          fi
+          git config user.name "GitHub Actions"
+          git config user.email "actions@github.com"
+          git commit -am "Update termi to $GITHUB_REF_NAME"
+          git push

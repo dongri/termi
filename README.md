@@ -83,7 +83,13 @@ way:
 
 ### macOS
 
-Download `Termi-v<version>.dmg` from the
+With [Homebrew](https://brew.sh):
+
+```sh
+brew install --cask dongri/tap/termi
+```
+
+Or download `Termi-v<version>.dmg` from the
 [releases page](https://github.com/dongri/termi/releases), open it and drag
 Termi to Applications. The build is universal (Apple Silicon and Intel).
 
