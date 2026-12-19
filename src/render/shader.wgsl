@@ -70,6 +70,21 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(high, low, c <= vec3<f32>(0.04045));
 }
 
+// How much the partly covered pixels of light text gain (0.0 leaves them alone).
+const THICKEN: f32 = 2.0;
+
+// Coverage of a glyph pixel drawn in `color`. Blended in gamma space, the thin
+// strokes of light text on a dark background come out gray and dim, so their
+// partly covered pixels are raised toward full coverage, the way the font
+// smoothing of the OS thickens them. Dark text looks heavy enough already and
+// is left alone, and so is everything on an sRGB surface, where blending is
+// linear and light text is not thinned.
+fn thicken(coverage: f32, color: vec3<f32>) -> f32 {
+    let luma = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let gain = THICKEN * smoothstep(0.35, 0.6, luma) * (1.0 - step(0.5, globals.srgb));
+    return coverage * (gain + 1.0) / (coverage * gain + 1.0);
+}
+
 @fragment
 fn fs(in: VertexOutput) -> @location(0) vec4<f32> {
     var color = in.color;
@@ -77,7 +92,7 @@ fn fs(in: VertexOutput) -> @location(0) vec4<f32> {
     let texel = vec2<i32>(in.uv);
     let kind = in.kind & 0xffu;
     if kind == KIND_MASK {
-        color.a *= textureLoad(mask_atlas, texel, 0).r;
+        color.a *= thicken(textureLoad(mask_atlas, texel, 0).r, color.rgb);
     } else if kind == KIND_COLOR {
         let glyph = textureLoad(color_atlas, texel, 0);
         color = vec4<f32>(glyph.rgb, glyph.a * in.color.a);
