@@ -2,7 +2,7 @@
 
 use alacritty_terminal::vte::ansi::{NamedColor, Rgb};
 
-use crate::config::ThemeChoice;
+use crate::config::{Config, ThemeChoice};
 
 pub struct Theme {
     pub background: Rgb,
@@ -40,7 +40,7 @@ const fn rgb(hex: u32) -> Rgb {
 }
 
 pub const TERMI_DARK: Theme = Theme {
-    background: rgb(0x1E2127),
+    background: rgb(0x16181D),
     foreground: rgb(0xF0F0F0),
     accent: rgb(0x5DCAA5),
     selection: rgb(0x3A5A4E),
@@ -51,7 +51,7 @@ pub const TERMI_DARK: Theme = Theme {
     overlay_selected: rgb(0x36393F),
     search_match: rgb(0x5A4A1A),
     search_current: rgb(0xE8B95A),
-    search_current_text: rgb(0x1E2127),
+    search_current_text: rgb(0x16181D),
     ansi: [
         rgb(0x2C2F35),
         rgb(0xE5736B),
@@ -105,13 +105,24 @@ pub const TERMI_LIGHT: Theme = Theme {
     ],
 };
 
-/// The theme for a setting. `dark` is what the OS is set to, for `Auto`.
-pub fn choose(choice: ThemeChoice, dark: bool) -> &'static Theme {
-    match choice {
-        ThemeChoice::Dark => &TERMI_DARK,
-        ThemeChoice::Light => &TERMI_LIGHT,
-        ThemeChoice::Auto if dark => &TERMI_DARK,
-        ThemeChoice::Auto => &TERMI_LIGHT,
+/// The theme the settings ask for, with the background color they give it.
+/// `dark` is what the OS is set to, for `Auto`.
+pub fn choose(config: &Config, dark: bool) -> Theme {
+    let dark = match config.theme {
+        ThemeChoice::Dark => true,
+        ThemeChoice::Light => false,
+        ThemeChoice::Auto => dark,
+    };
+    if dark {
+        Theme {
+            background: config.background_dark,
+            ..TERMI_DARK
+        }
+    } else {
+        Theme {
+            background: config.background_light,
+            ..TERMI_LIGHT
+        }
     }
 }
 
@@ -212,11 +223,31 @@ mod tests {
 
     #[test]
     fn auto_follows_the_system_and_a_named_theme_does_not() {
-        let background = |choice, dark| choose(choice, dark).background;
+        let background = |theme, dark| {
+            let config = Config {
+                theme,
+                ..Config::default()
+            };
+            choose(&config, dark).background
+        };
         assert_eq!(background(ThemeChoice::Auto, true), TERMI_DARK.background);
         assert_eq!(background(ThemeChoice::Auto, false), TERMI_LIGHT.background);
         assert_eq!(background(ThemeChoice::Dark, false), TERMI_DARK.background);
         assert_eq!(background(ThemeChoice::Light, true), TERMI_LIGHT.background);
+    }
+
+    #[test]
+    fn each_theme_takes_its_own_background_from_the_settings() {
+        let config = Config {
+            background_dark: rgb(0x000000),
+            background_light: rgb(0xFFFFFF),
+            ..Config::default()
+        };
+        let dark = choose(&config, true);
+        assert_eq!(dark.background, rgb(0x000000));
+        assert_eq!(dark.named(NamedColor::Background), rgb(0x000000));
+        assert_eq!(dark.foreground, TERMI_DARK.foreground);
+        assert_eq!(choose(&config, false).background, rgb(0xFFFFFF));
     }
 
     #[test]

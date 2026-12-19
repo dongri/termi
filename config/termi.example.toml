@@ -15,6 +15,10 @@
 
 # Theme: "auto" (follows the OS light/dark setting) / "termi-dark" / "termi-light"
 # theme = "auto"
+# Background color of the dark theme and of the light theme ("#RRGGBB").
+# Added in 0.1.6.
+# background_dark = "#16181D"
+# background_light = "#FAFAF8"
 
 # Background opacity (0.0 to 1.0)
 # opacity = 1.0

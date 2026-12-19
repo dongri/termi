@@ -164,6 +164,7 @@ set only what you want to differ:
 font = "JetBrains Mono"
 font_size = 14
 theme = "auto"            # "auto" / "termi-dark" / "termi-light"
+background_dark = "#16181D"   # background of the dark theme
 opacity = 1.0
 padding = 12
 cursor_style = "block"    # "block" / "bar" / "underline"

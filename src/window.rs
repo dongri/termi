@@ -194,7 +194,7 @@ pub struct Window {
     titles_due: Option<Instant>,
     home: Option<PathBuf>,
     repos: RepoCache,
-    theme: &'static Theme,
+    theme: Theme,
     keybinds: Keybinds,
     clipboard: Clipboard,
     modifiers: ModifiersState,
@@ -359,7 +359,7 @@ impl Window {
             titles_due: None,
             home: std::env::home_dir(),
             repos: RepoCache::default(),
-            theme: theme::choose(config.theme, dark),
+            theme: theme::choose(config, dark),
             keybinds: Keybinds::new(&config.keybinds),
             clipboard: Clipboard::default(),
             modifiers: ModifiersState::empty(),
@@ -599,8 +599,9 @@ impl Window {
         }
         if config.theme != old.theme {
             self.winit.set_theme(system_theme(config.theme));
-            self.update_theme();
         }
+        // The theme carries the background colors of the settings too.
+        self.update_theme();
         if config.opacity != old.opacity {
             self.winit.set_transparent(config.opacity < 1.0);
             platform::fill_title_bar(&self.winit, config.opacity < 1.0);
@@ -642,7 +643,7 @@ impl Window {
     /// Pick the theme the settings ask for; `auto` follows the OS.
     fn update_theme(&mut self) {
         let dark = self.winit.theme() != Some(SystemTheme::Light);
-        self.theme = theme::choose(self.config.theme, dark);
+        self.theme = theme::choose(&self.config, dark);
         self.winit.request_redraw();
     }
 
@@ -823,7 +824,7 @@ impl Window {
         }
         log::trace!("redraw");
         self.winit.pre_present_notify();
-        if let Presented::Retry = self.renderer.present(self.theme) {
+        if let Presented::Retry = self.renderer.present(&self.theme) {
             self.winit.request_redraw();
         }
     }
@@ -832,7 +833,7 @@ impl Window {
     /// where text is being entered.
     fn draw_frame(&mut self) -> Result<Option<[f32; 4]>, AtlasFull> {
         let mut cursor_area = self.renderer.draw_tab_bar(&TabBarScene {
-            theme: self.theme,
+            theme: &self.theme,
             bar: &self.bar,
             active: self.active,
             hover: self.bar_hover,
@@ -893,7 +894,7 @@ impl Window {
                 })
                 .flatten();
             let scene = PaneScene {
-                theme: self.theme,
+                theme: &self.theme,
                 rect,
                 focused: active && self.focused,
                 dimmed: !active,
@@ -933,7 +934,7 @@ impl Window {
                 self.renderer.scale(),
             );
             self.renderer.draw_toast(&ToastScene {
-                theme: self.theme,
+                theme: &self.theme,
                 layout: &layout,
                 text: &toast.text,
             })?;
@@ -952,7 +953,7 @@ impl Window {
             // A tab being renamed has the keyboard before the search bar.
             let typing = self.palette.is_none() && self.rename.is_none();
             let caret = self.renderer.draw_search_bar(&SearchBarScene {
-                theme: self.theme,
+                theme: &self.theme,
                 bar: &bar,
                 pane,
                 query: search.query(),
@@ -982,7 +983,7 @@ impl Window {
                 rows.len(),
             );
             let caret = self.renderer.draw_palette(&PaletteScene {
-                theme: self.theme,
+                theme: &self.theme,
                 layout: &layout,
                 query: palette.query(),
                 preedit: self.preedit.as_ref(),
@@ -1027,7 +1028,7 @@ impl Window {
                 shortcut_cells,
             );
             self.renderer.draw_menu(&MenuScene {
-                theme: self.theme,
+                theme: &self.theme,
                 layout: &layout,
                 rows: &rows,
             })?;
@@ -1045,7 +1046,7 @@ impl Window {
                 [ui.width, ui.height],
             );
             self.renderer.draw_confirm(&ConfirmScene {
-                theme: self.theme,
+                theme: &self.theme,
                 layout: &layout,
                 question: &confirm.question,
                 detail: &confirm.detail,

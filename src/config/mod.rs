@@ -7,10 +7,12 @@ use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
+use alacritty_terminal::vte::ansi::Rgb;
 use toml::{Table, Value};
 
 use crate::keybind::Binding;
 use crate::platform;
+use crate::theme::{TERMI_DARK, TERMI_LIGHT};
 
 /// Font size limits in logical pixels.
 pub const FONT_SIZE_RANGE: (f32, f32) = (6.0, 72.0);
@@ -45,6 +47,10 @@ pub struct Config {
     /// Line height as a multiple of the font size.
     pub line_height: f32,
     pub theme: ThemeChoice,
+    /// Background color of the dark theme.
+    pub background_dark: Rgb,
+    /// Background color of the light theme.
+    pub background_light: Rgb,
     /// How opaque the background is: 1.0 hides what is behind the window.
     pub opacity: f32,
     /// Blur what shows through a translucent window (macOS and KDE Wayland).
@@ -78,6 +84,8 @@ impl Default for Config {
             font_size: 14.0,
             line_height: 1.2,
             theme: ThemeChoice::Auto,
+            background_dark: TERMI_DARK.background,
+            background_light: TERMI_LIGHT.background,
             opacity: 1.0,
             blur: true,
             padding: 12.0,
@@ -248,6 +256,12 @@ pub fn parse(text: &str) -> Result<Loaded, String> {
                 ],
             )
             .unwrap_or(defaults.theme),
+        background_dark: reader
+            .color("background_dark")
+            .unwrap_or(defaults.background_dark),
+        background_light: reader
+            .color("background_light")
+            .unwrap_or(defaults.background_light),
         opacity: reader
             .number("opacity", OPACITY_RANGE)
             .unwrap_or(defaults.opacity),
@@ -351,6 +365,25 @@ impl Reader<'_> {
             self.problem(key, format_args!("a number from {min} to {max}"));
         }
         number
+    }
+
+    /// A color written as `"#RRGGBB"`.
+    fn color(&mut self, key: &'static str) -> Option<Rgb> {
+        let value = self.take(key)?;
+        let color = value
+            .as_str()
+            .and_then(|text| text.strip_prefix('#'))
+            .filter(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+            .map(|hex| Rgb {
+                r: (hex >> 16) as u8,
+                g: (hex >> 8) as u8,
+                b: hex as u8,
+            });
+        if color.is_none() {
+            self.problem(key, "a color like \"#16181D\"");
+        }
+        color
     }
 
     fn scrollback(&mut self) -> Option<usize> {
@@ -529,11 +562,13 @@ mod tests {
     #[test]
     fn settings_are_read() {
         let loaded = parsed(
-            r#"
+            r##"
             font = "JetBrains Mono"
             font_size = 15.5
             line_height = 1
             theme = "termi-light"
+            background_dark = "#000000"
+            background_light = "#fdf6E3"
             opacity = 0.9
             blur = false
             padding = 8
@@ -548,7 +583,7 @@ mod tests {
             [keybinds]
             "cmd+shift+k" = "clear_scrollback"
             "cmd+d" = "none"
-            "#,
+            "##,
         );
         assert_eq!(loaded.problems, Vec::<String>::new());
         let config = loaded.config;
@@ -558,6 +593,13 @@ mod tests {
             (15.5, 1.0, 8.0)
         );
         assert_eq!((config.theme, config.opacity), (ThemeChoice::Light, 0.9));
+        assert_eq!(config.background_dark, Rgb { r: 0, g: 0, b: 0 });
+        let light = Rgb {
+            r: 0xFD,
+            g: 0xF6,
+            b: 0xE3,
+        };
+        assert_eq!(config.background_light, light);
         assert_eq!(config.cursor_style, CursorStyle::Bar);
         assert!(!config.cursor_blink && !config.blur);
         assert!(config.copy_on_select && config.option_as_meta);
@@ -579,10 +621,12 @@ mod tests {
     #[test]
     fn a_bad_value_costs_only_its_own_setting() {
         let loaded = parsed(
-            r#"
+            r##"
             font_size = 500
             line_height = "tall"
             theme = "solarized"
+            background_dark = "black"
+            background_light = "#FFF"
             opacity = 1.5
             padding = 20
             cursor_style = "beam"
@@ -595,7 +639,7 @@ mod tests {
             "cmd+x" = "fly"
             "cmd+y" = 3
             "cmd+k" = "paste"
-            "#,
+            "##,
         );
         let defaults = Config::default();
         let config = loaded.config;
@@ -605,6 +649,8 @@ mod tests {
             (config.theme, config.opacity),
             (defaults.theme, defaults.opacity)
         );
+        assert_eq!(config.background_dark, defaults.background_dark);
+        assert_eq!(config.background_light, defaults.background_light);
         assert_eq!(config.padding, 20.0);
         assert_eq!(config.cursor_style, defaults.cursor_style);
         assert_eq!(config.scrollback, defaults.scrollback);
@@ -616,6 +662,8 @@ mod tests {
                 "font_size: expected a number from 6 to 72",
                 "line_height: expected a number from 0.8 to 3",
                 "theme: expected \"auto\", \"termi-dark\", \"termi-light\"",
+                "background_dark: expected a color like \"#16181D\"",
+                "background_light: expected a color like \"#16181D\"",
                 "opacity: expected a number from 0 to 1",
                 "cursor_style: expected \"block\", \"bar\", \"underline\"",
                 "cursor_blink: expected true or false",
