@@ -72,6 +72,14 @@ const DIVIDER_GRAB: f32 = 4.0;
 /// How far the pointer moves along a pressed tab before it drags the tab
 /// instead of clicking it (logical pixels).
 const TAB_DRAG_THRESHOLD: f32 = 4.0;
+/// Time between steps of the scrolling that a drag selecting text does while
+/// the pointer is held beyond the pane's rows.
+const DRAG_SCROLL_INTERVAL: Duration = Duration::from_millis(50);
+/// Most lines one such step scrolls.
+const DRAG_SCROLL_MAX: i32 = 20;
+/// The rows this close to the pane's edge scroll too, for a pane at the edge
+/// of the screen, where the pointer cannot go beyond it (logical pixels).
+const DRAG_SCROLL_EDGE: f32 = 2.0;
 /// Time the cursor stays on, and off, while blinking: one blink a second.
 const BLINK_INTERVAL: Duration = Duration::from_millis(500);
 /// Length of the visual bell flash.
@@ -264,6 +272,9 @@ pub struct Window {
     /// The pane whose scrollbar the pointer is on.
     scroll_hover: Option<PaneId>,
     scroll_drag: Option<ScrollDrag>,
+    /// When a drag selecting text scrolls its pane next. `None` while the
+    /// pointer is within the pane's rows.
+    drag_scroll_deadline: Option<Instant>,
     /// Title last given to the OS for the window.
     window_title: String,
     /// The name of the tab shown, as that title gives it.
@@ -397,6 +408,7 @@ impl Window {
             scrollbars: Vec::new(),
             scroll_hover: None,
             scroll_drag: None,
+            drag_scroll_deadline: None,
             window_title: DEFAULT_TITLE.to_owned(),
             window_name: DEFAULT_TITLE.to_owned(),
             occluded: false,
@@ -1223,6 +1235,23 @@ impl Window {
         } else if self.title_deadline.take().is_some() {
             // What the title told is over.
             self.update_window_title(now);
+        }
+
+        if let Some((id, rect, lines)) = self.drag_scroll() {
+            let mut deadline = *self
+                .drag_scroll_deadline
+                .get_or_insert(now + DRAG_SCROLL_INTERVAL);
+            if now >= deadline {
+                if let Some(pane) = self.pane(id) {
+                    pane.term.lock().scroll_display(Scroll::Delta(lines));
+                }
+                self.drag_selection(id, rect);
+                deadline = now + DRAG_SCROLL_INTERVAL;
+                self.drag_scroll_deadline = Some(deadline);
+            }
+            next = Some(next.map_or(deadline, |next| next.min(deadline)));
+        } else {
+            self.drag_scroll_deadline = None;
         }
 
         if self.focused && self.cursor_blinks && self.preedit.is_none() {
@@ -2433,6 +2462,14 @@ impl Window {
             pane.write(key.repeat(lines.unsigned_abs() as usize).into_bytes());
         } else {
             term.scroll_display(Scroll::Delta(lines));
+            // The text moved under a pointer that is selecting it.
+            if self.mouse.selecting && self.mouse_pane == Some(id) {
+                let cell = self.renderer.grid_position(rect, x, y);
+                let point = selection_point(&term, cell);
+                if let Some(selection) = term.selection.as_mut() {
+                    selection.update(point, cell.side);
+                }
+            }
             drop(term);
             self.winit.request_redraw();
         }
@@ -2453,6 +2490,53 @@ impl Window {
         }
         let (x, y) = self.mouse.position;
         layout.pane_at(x as f32, y as f32)
+    }
+
+    /// Bring the selection being dragged in a pane up to the pointer.
+    fn drag_selection(&mut self, id: PaneId, rect: Rect) {
+        let (x, y) = self.mouse.position;
+        let cell = self.renderer.grid_position(rect, x, y);
+        let Some(pane) = self.pane(id) else {
+            return;
+        };
+        let mut term = pane.term.lock();
+        let point = selection_point(&term, cell);
+        if let Some(selection) = term.selection.as_mut() {
+            selection.update(point, cell.side);
+        }
+        drop(term);
+        self.winit.request_redraw();
+    }
+
+    /// The pane to scroll, and by how many lines a step, while a drag selecting
+    /// text holds the pointer above or below the pane's rows: the selection
+    /// goes on into what is not shown. `None` once there is no more to show.
+    fn drag_scroll(&self) -> Option<(PaneId, Rect, i32)> {
+        if !self.mouse.selecting {
+            return None;
+        }
+        let id = self.mouse_pane?;
+        let rect = self.tab().layout.rect(id)?;
+        let cell_height = self.renderer.metrics().height;
+        let rows = f32::from(self.renderer.pane_size(rect).rows);
+        let edge = DRAG_SCROLL_EDGE * self.renderer.scale();
+        let first = rect.y + self.renderer.padding_px();
+        let top = first.max(rect.y + edge);
+        let bottom = (first + rows * cell_height).min(rect.bottom() - edge);
+        let lines = drag_scroll_lines(
+            self.mouse.position.1,
+            f64::from(top),
+            f64::from(bottom),
+            f64::from(cell_height),
+        );
+        let term = self.pane(id)?.term.lock();
+        let offset = term.grid().display_offset();
+        let more = match lines {
+            0 => false,
+            1.. => offset < term.grid().history_size(),
+            _ => offset > 0,
+        };
+        more.then_some((id, rect, lines))
     }
 
     /// The divider within reach of the pointer.
@@ -2630,16 +2714,8 @@ impl Window {
         }
 
         self.set_cursor_icon(CursorIcon::Text);
-        if self.mouse.selecting
-            && let Some(pane) = self.pane(id)
-        {
-            let mut term = pane.term.lock();
-            let point = selection_point(&term, cell);
-            if let Some(selection) = term.selection.as_mut() {
-                selection.update(point, cell.side);
-            }
-            drop(term);
-            self.winit.request_redraw();
+        if self.mouse.selecting {
+            self.drag_selection(id, rect);
         }
     }
 
@@ -2847,24 +2923,34 @@ impl Window {
         }
 
         if pressed {
-            // Single click starts a character selection, double click selects
-            // words, triple click selects lines; dragging extends any of them.
-            // With the block modifier held, dragging selects a rectangle.
-            let kind = match self.mouse.click(Instant::now(), cell) {
-                1 if platform::block_selection_modifier(self.modifiers) => SelectionType::Block,
-                1 => SelectionType::Simple,
-                2 => SelectionType::Semantic,
-                _ => SelectionType::Lines,
-            };
-            // One selection per tab: starting one drops those in other panes.
-            for (other, pane) in &self.tab().panes {
-                let mut term = pane.term.lock();
-                term.selection = if *other == id {
+            // A Shift-click stretches the pane's selection, or what the last
+            // click started, to the pointer; dragging goes on from there.
+            let extended = self.modifiers.shift_key()
+                && self.pane(id).is_some_and(|pane| {
+                    let mut term = pane.term.lock();
                     let point = selection_point(&term, cell);
-                    Some(Selection::new(kind, point, cell.side))
-                } else {
-                    None
+                    extend_selection(&mut term, point, cell.side)
+                });
+            if !extended {
+                // Single click starts a character selection, double click selects
+                // words, triple click selects lines; dragging extends any of them.
+                // With the block modifier held, dragging selects a rectangle.
+                let kind = match self.mouse.click(Instant::now(), cell) {
+                    1 if platform::block_selection_modifier(self.modifiers) => SelectionType::Block,
+                    1 => SelectionType::Simple,
+                    2 => SelectionType::Semantic,
+                    _ => SelectionType::Lines,
                 };
+                // One selection per tab: starting one drops those in other panes.
+                for (other, pane) in &self.tab().panes {
+                    let mut term = pane.term.lock();
+                    term.selection = if *other == id {
+                        let point = selection_point(&term, cell);
+                        Some(Selection::new(kind, point, cell.side))
+                    } else {
+                        None
+                    };
+                }
             }
             self.mouse.selecting = true;
         } else if self.mouse.selecting {
@@ -2986,6 +3072,42 @@ fn selection_point<T>(term: &term::Term<T>, cell: GridPosition) -> Point {
     term::viewport_to_point(display_offset, Point::new(cell.line, Column(cell.column)))
 }
 
+/// Stretch the selection to a point, as a Shift-click does. A point outside
+/// the selection moves the end nearer to it and keeps the other, whichever way
+/// the selection was dragged; a point inside moves the end last dragged.
+/// `false` if there is no selection to stretch.
+fn extend_selection<T>(term: &mut term::Term<T>, point: Point, side: Side) -> bool {
+    let Some(mut selection) = term.selection.take() else {
+        return false;
+    };
+    // A rectangle keeps the corner it was started from.
+    if let Some(range) = selection.to_range(term).filter(|range| !range.is_block) {
+        if point < range.start {
+            selection = Selection::new(selection.ty, range.end, Side::Right);
+        } else if point > range.end {
+            selection = Selection::new(selection.ty, range.start, Side::Left);
+        }
+    }
+    selection.update(point, side);
+    term.selection = Some(selection);
+    true
+}
+
+/// Lines to scroll a step while a drag selecting text holds the pointer at `y`,
+/// outside the rows between `top` and `bottom`: more the farther out, positive
+/// above them (towards the scrollback), negative below. Zero within them.
+fn drag_scroll_lines(y: f64, top: f64, bottom: f64, cell_height: f64) -> i32 {
+    let (beyond, sign) = if y < top {
+        (top - y, 1)
+    } else if y >= bottom {
+        (y - bottom, -1)
+    } else {
+        return 0;
+    };
+    let lines = (beyond / cell_height.max(1.0)).floor() + 1.0;
+    sign * lines.min(f64::from(DRAG_SCROLL_MAX)) as i32
+}
+
 /// When the blink phase flips next, after the flip due at `deadline` was made
 /// at `now`. Counted from when it was due, not from when it was made, so a late
 /// wake-up does not slow the beat; a wake-up a whole phase late (after the Mac
@@ -3001,7 +3123,102 @@ fn next_blink(deadline: Instant, now: Instant) -> Instant {
 
 #[cfg(test)]
 mod tests {
+    use alacritty_terminal::event::VoidListener;
+    use alacritty_terminal::index::Line;
+    use alacritty_terminal::term::{Config, Term};
+    use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
+
     use super::*;
+    use crate::pane::PaneSize;
+
+    /// A terminal 10 columns wide showing `text`.
+    fn term(text: &str) -> Term<VoidListener> {
+        let size = PaneSize {
+            cols: 10,
+            rows: 4,
+            cell_width: 8,
+            cell_height: 16,
+        };
+        let mut term = Term::new(Config::default(), &size, VoidListener);
+        let mut parser: Processor<StdSyncHandler> = Processor::new();
+        parser.advance(&mut term, text.as_bytes());
+        term
+    }
+
+    fn at(line: i32, column: usize) -> Point {
+        Point::new(Line(line), Column(column))
+    }
+
+    /// Select from one cell to another, as a drag does.
+    fn select(term: &mut Term<VoidListener>, kind: SelectionType, from: Point, to: Point) {
+        let mut selection = Selection::new(kind, from, Side::Left);
+        selection.update(to, Side::Right);
+        term.selection = Some(selection);
+    }
+
+    const TEXT: &str = "abcdefghij\r\nklmnopqrst\r\nuvwxyz";
+
+    #[test]
+    fn a_shift_click_stretches_the_selection_to_the_pointer() {
+        let mut term = term(TEXT);
+        // Nothing to stretch.
+        assert!(!extend_selection(&mut term, at(1, 3), Side::Right));
+        assert!(term.selection.is_none());
+
+        // Past the end: the start stays.
+        select(&mut term, SelectionType::Simple, at(0, 2), at(0, 4));
+        assert!(extend_selection(&mut term, at(1, 2), Side::Right));
+        assert_eq!(term.selection_to_string().as_deref(), Some("cdefghij\nklm"));
+
+        // Before the start: the end stays, though the drag began at the start.
+        select(&mut term, SelectionType::Simple, at(1, 2), at(1, 4));
+        assert!(extend_selection(&mut term, at(0, 8), Side::Left));
+        assert_eq!(term.selection_to_string().as_deref(), Some("ij\nklmno"));
+
+        // Inside: the end last dragged moves.
+        select(&mut term, SelectionType::Simple, at(0, 2), at(1, 4));
+        assert!(extend_selection(&mut term, at(0, 5), Side::Right));
+        assert_eq!(term.selection_to_string().as_deref(), Some("cdef"));
+    }
+
+    #[test]
+    fn a_shift_click_after_a_click_selects_what_is_between_them() {
+        let mut term = term(TEXT);
+        // A click leaves a selection with nothing in it.
+        term.selection = Some(Selection::new(SelectionType::Simple, at(0, 8), Side::Left));
+        assert!(extend_selection(&mut term, at(2, 1), Side::Right));
+        assert_eq!(
+            term.selection_to_string().as_deref(),
+            Some("ij\nklmnopqrst\nuv")
+        );
+    }
+
+    #[test]
+    fn a_shift_click_stretches_selected_lines_by_whole_lines() {
+        let mut term = term(TEXT);
+        select(&mut term, SelectionType::Lines, at(1, 3), at(1, 3));
+        assert!(extend_selection(&mut term, at(0, 5), Side::Left));
+        assert_eq!(
+            term.selection_to_string().as_deref(),
+            Some("abcdefghij\nklmnopqrst\n")
+        );
+    }
+
+    #[test]
+    fn a_drag_scrolls_faster_the_farther_the_pointer_is_from_the_rows() {
+        let lines = |y| drag_scroll_lines(y, 100.0, 500.0, 20.0);
+        // Within the rows nothing scrolls.
+        assert_eq!(lines(100.0), 0);
+        assert_eq!(lines(499.0), 0);
+        // Above them it scrolls back, below them forward.
+        assert_eq!(lines(99.0), 1);
+        assert_eq!(lines(500.0), -1);
+        assert_eq!(lines(55.0), 3);
+        assert_eq!(lines(545.0), -3);
+        // Far away it does not run off.
+        assert_eq!(lines(-9000.0), DRAG_SCROLL_MAX);
+        assert_eq!(lines(9000.0), -DRAG_SCROLL_MAX);
+    }
 
     #[test]
     fn the_cursor_blinks_once_a_second_however_late_the_timer_wakes() {

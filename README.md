@@ -56,7 +56,8 @@ way:
   alternate screen for Vim, tmux and friends.
 - **Mouse conveniences.** A right-click menu, rectangular selection with
   `Option`-drag (`Alt`-drag on Linux and Windows), and middle-click paste of
-  the primary selection on Linux.
+  the primary selection on Linux. Dragging a selection past the top or bottom
+  of a pane scrolls it, and `Shift`-click extends the selection to the pointer.
 - **Asks before closing** a pane, tab or window, or quitting, while a program
   is still running in it.
 - **Picks up where you left off.** Windows reopen at the same size and place
